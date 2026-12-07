@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { drawPose } from "../components/drawPose";
 import type { AnalysisResult, ExerciseAnalyzer } from "../exercises/types";
-import { PoseSmoother } from "../geometry/smoothing";
 import type { PoseEngine } from "../pose/PoseEngine";
 
 interface Options {
@@ -10,20 +9,19 @@ interface Options {
   engine: PoseEngine | null;
   analyzer: ExerciseAnalyzer;
   mirrored: boolean;
-  smoothing: boolean;
   active: boolean;
 }
 
 /**
- * Per-frame pipeline: video frame -> pose engine -> smoothing -> exercise
+ * Per-frame pipeline: video frame -> pose engine -> exercise
  * analyzer -> canvas overlay. Detection only runs when the video shows a new
  * frame, so a paused uploaded clip costs nothing.
  */
-export function usePoseLoop({ videoRef, canvasRef, engine, analyzer, mirrored, smoothing, active }: Options) {
+export function usePoseLoop({ videoRef, canvasRef, engine, analyzer, mirrored, active }: Options) {
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [fps, setFps] = useState(0);
-  const latest = useRef({ analyzer, mirrored, smoothing });
-  latest.current = { analyzer, mirrored, smoothing };
+  const latest = useRef({ analyzer, mirrored });
+  latest.current = { analyzer, mirrored };
 
   // Fresh result panel + overlay when the exercise changes or counts are reset.
   useEffect(() => {
@@ -41,9 +39,6 @@ export function usePoseLoop({ videoRef, canvasRef, engine, analyzer, mirrored, s
     let lastVideoTime = -1;
     let frames = 0;
     let fpsWindowStart = performance.now();
-    const smoother = new PoseSmoother();
-    const resetSmoother = () => smoother.reset();
-    video.addEventListener("seeked", resetSmoother);
 
     const tick = () => {
       raf = requestAnimationFrame(tick);
@@ -55,10 +50,8 @@ export function usePoseLoop({ videoRef, canvasRef, engine, analyzer, mirrored, s
       if (ts <= lastTs) ts = lastTs + 1;
       lastTs = ts;
 
-      const { analyzer, mirrored, smoothing } = latest.current;
-      const raw = engine.detect(video, ts);
-      if (!raw) smoother.reset();
-      const frame = raw && smoothing ? smoother.apply(raw) : raw;
+      const { analyzer, mirrored } = latest.current;
+      const frame = engine.detect(video, ts);
       const res = analyzer.update(frame);
 
       const canvas = canvasRef.current;
@@ -77,7 +70,6 @@ export function usePoseLoop({ videoRef, canvasRef, engine, analyzer, mirrored, s
 
     return () => {
       cancelAnimationFrame(raf);
-      video.removeEventListener("seeked", resetSmoother);
       const canvas = canvasRef.current;
       canvas?.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
     };

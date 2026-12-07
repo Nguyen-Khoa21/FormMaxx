@@ -14,7 +14,6 @@ export default function App() {
   const [variant, setVariant] = useState<ModelVariant>("heavy");
   const [resetKey, setResetKey] = useState(0);
   const [mirrorWebcam, setMirrorWebcam] = useState(true);
-  const [smoothing, setSmoothing] = useState(true);
 
   const exercise = EXERCISES[exerciseId];
   // A fresh analyzer per exercise / reset — keeps the analyzers stateless from React's view.
@@ -32,7 +31,6 @@ export default function App() {
     engine: engineState.engine,
     analyzer,
     mirrored,
-    smoothing,
     active: source.kind !== "none",
   });
 
@@ -96,7 +94,6 @@ export default function App() {
               </Button>
             )}
             <div className="ml-auto flex items-center gap-4">
-              <Toggle label="Làm mượt" checked={smoothing} onChange={setSmoothing} />
               {source.kind === "webcam" && <Toggle label="Lật gương" checked={mirrorWebcam} onChange={setMirrorWebcam} />}
               <Button variant="ghost" onClick={() => setResetKey((k) => k + 1)}>
                 ↺ Reset đếm

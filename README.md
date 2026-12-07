@@ -29,7 +29,6 @@ The webcam needs `localhost` or HTTPS. The model (~30 MB for heavy) is downloade
 | Layer | Choice |
 | --- | --- |
 | Pose engine | **MediaPipe Pose Landmarker (BlazePose)** via `@mediapipe/tasks-vision`: 33 landmarks + 3D world coordinates (meters), runs in the browser on WebGL/GPU, with lite/full/heavy variants |
-| Smoothing | One Euro Filter (removes jitter, adds little latency) |
 | UI | React 19 + TypeScript + Vite + Tailwind CSS v4 |
 | Test | Vitest + synthetic landmark sequences |
 
@@ -51,7 +50,7 @@ The pose engine sits behind the `PoseEngine` interface (`src/pose/PoseEngine.ts`
 ```
 src/
   pose/        PoseEngine interface, MediaPipe implementation, landmark indices
-  geometry/    joint angles, One Euro smoothing
+  geometry/    joint angles
   exercises/   pure-TS analyzers (squat, pullup), config.ts = all thresholds
   hooks/       video source (webcam/file), pose loop (rAF -> detect -> analyze -> draw)
   components/  VideoStage, panels, skeleton drawing

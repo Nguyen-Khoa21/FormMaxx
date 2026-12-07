@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { angleFromVertical, imageDistance, jointAngle } from "./angles";
-import { OneEuroFilter } from "./smoothing";
 
 const p = (x: number, y: number, z = 0) => ({ x, y, z });
 
@@ -38,18 +37,3 @@ describe("imageDistance", () => {
   });
 });
 
-describe("OneEuroFilter", () => {
-  it("passes a constant signal through unchanged", () => {
-    const f = new OneEuroFilter();
-    let out = 0;
-    for (let i = 0; i < 20; i++) out = f.filter(5, i * 33);
-    expect(out).toBeCloseTo(5);
-  });
-  it("reduces jitter", () => {
-    const f = new OneEuroFilter(1, 0);
-    const outs: number[] = [];
-    for (let i = 0; i < 60; i++) outs.push(f.filter(i % 2 === 0 ? 1 : -1, i * 33));
-    const tail = outs.slice(30);
-    expect(Math.max(...tail) - Math.min(...tail)).toBeLessThan(1);
-  });
-});
