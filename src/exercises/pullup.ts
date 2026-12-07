@@ -1,9 +1,32 @@
 import { imageDistance, jointAngle, midpoint } from "../geometry/angles";
 import { LM, SIDE, type Side } from "../pose/landmarks";
 import type { Landmark, PoseFrame } from "../pose/types";
-import { allVisible, fault, FaultTracker, isVisible, pushHistory, round } from "./common";
+import {
+  allVisible,
+  failsOf,
+  fault,
+  FaultTracker,
+  isVisible,
+  judge,
+  notApplicable,
+  pushHistory,
+  round,
+  softenVerdict,
+  SustainedMax,
+  uncertain,
+  ViewTracker,
+} from "./common";
 import { COMMON_CONFIG, PULLUP_CONFIG, type CommonConfig, type PullupConfig } from "./config";
-import type { ActiveFault, AnalysisResult, AngleReading, ExerciseAnalyzer, FaultDef, RepRecord } from "./types";
+import type {
+  ActiveFault,
+  AnalysisResult,
+  AngleReading,
+  CameraView,
+  ExerciseAnalyzer,
+  FaultDef,
+  FaultVerdict,
+  RepRecord,
+} from "./types";
 
 export type PullupPhase = "SETUP" | "HANG" | "PULL" | "TOP" | "LOWER";
 
@@ -30,7 +53,7 @@ export const PULLUP_FAULTS = {
     id: "pullup.kip",
     label: "Co gối lấy đà",
     cue: "Không dùng chân hay hông để lấy đà",
-    severity: "warn",
+    severity: "error",
   },
   asymmetry: {
     id: "pullup.asymmetry",
@@ -47,9 +70,9 @@ const armIdx = (s: Side) => [SIDE[s].shoulder, SIDE[s].elbow, SIDE[s].wrist];
 /**
  * Estimate chin height (image y, y-down). With a visible face the chin sits
  * roughly one nose→mouth distance below the mouth. Seen from behind, fall back
- * to the ears.
+ * to the ears (a rough proxy — it sits above the real chin).
  */
-function chinY(im: Landmark[], minVis: number): { y: number; source: string } | null {
+function chinY(im: Landmark[], minVis: number): { y: number; source: "mouth" | "ears" | "nose" } | null {
   const mouthOk = isVisible(im[LM.MOUTH_LEFT], minVis) && isVisible(im[LM.MOUTH_RIGHT], minVis);
   if (mouthOk && isVisible(im[LM.NOSE], minVis)) {
     const mouth = (im[LM.MOUTH_LEFT].y + im[LM.MOUTH_RIGHT].y) / 2;
@@ -61,31 +84,68 @@ function chinY(im: Landmark[], minVis: number): { y: number; source: string } | 
   return null;
 }
 
+/** Per-rep measurements, reset when a new pull starts. */
+class RepStats {
+  minElbow = Infinity;
+  maxElbowInLower = 0;
+  reachedTop = false;
+  hipXMin = Infinity;
+  hipXMax = -Infinity;
+  /** Hip horizontal travel so far, in torso lengths. */
+  hipSwing = 0;
+  /** (barY − chinY): > 0 = chin above the bar. */
+  chinAboveBar: SustainedMax;
+  /** Negated hip angle, so the sustained max is the sustained minimum hip angle. */
+  negHipAngle: SustainedMax;
+  elbowDiff: SustainedMax;
+  frames = 0;
+  mouthFrames = 0;
+
+  constructor(
+    readonly start: number,
+    n: number,
+  ) {
+    this.chinAboveBar = new SustainedMax(n);
+    this.negHipAngle = new SustainedMax(n);
+    this.elbowDiff = new SustainedMax(n);
+  }
+}
+
+/** After a full-range rep, watch the dead hang until the next pull (or a short hold) to judge lockout. */
+interface PendingLockout {
+  repIndex: number;
+  since: number;
+  elbow: SustainedMax;
+  wristVisSum: number;
+  frames: number;
+}
+
 export class PullupAnalyzer implements ExerciseAnalyzer {
   readonly id = "pullup" as const;
   private cfg: PullupConfig;
   private common: CommonConfig;
   private tracker: FaultTracker;
+  private viewTracker: ViewTracker;
 
   private phase: PullupPhase = "SETUP";
   private reps = 0;
   private partialReps = 0;
   private history: RepRecord[] = [];
-
-  // per-rep state
-  private repStart = 0;
-  private minElbow = Infinity;
-  private maxElbowInLower = 0;
-  private reachedTop = false;
-  private hipXMin = Infinity;
-  private hipXMax = -Infinity;
-  private minHipAngle = Infinity;
+  private rep: RepStats;
+  private pending: PendingLockout | null = null;
   private flash: { faults: ActiveFault[]; until: number } | null = null;
 
   constructor(cfg: Partial<PullupConfig> = {}, common: Partial<CommonConfig> = {}) {
     this.cfg = { ...PULLUP_CONFIG, ...cfg };
     this.common = { ...COMMON_CONFIG, ...common };
     this.tracker = new FaultTracker(this.common.faultMinFrames);
+    this.viewTracker = new ViewTracker(this.cfg.frontViewRatio);
+    this.rep = this.newRep(0);
+  }
+
+  finish(): RepRecord[] {
+    this.resolveLockout();
+    return this.history;
   }
 
   reset(): void {
@@ -94,18 +154,14 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     this.partialReps = 0;
     this.history = [];
     this.flash = null;
-    this.resetRep(0);
+    this.pending = null;
+    this.rep = this.newRep(0);
     this.tracker.reset();
+    this.viewTracker.reset();
   }
 
-  private resetRep(t: number) {
-    this.repStart = t;
-    this.minElbow = Infinity;
-    this.maxElbowInLower = 0;
-    this.reachedTop = false;
-    this.hipXMin = Infinity;
-    this.hipXMax = -Infinity;
-    this.minHipAngle = Infinity;
+  private newRep(t: number) {
+    return new RepStats(t, this.common.faultMinFrames);
   }
 
   private snapshot(partial: Partial<AnalysisResult>): AnalysisResult {
@@ -144,6 +200,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     }
 
     // ---- measurements -------------------------------------------------------
+    const view = this.viewTracker.update(frame);
     const elbowOf = (s: Side) => jointAngle(w[SIDE[s].shoulder], w[SIDE[s].elbow], w[SIDE[s].wrist]);
     const elbowL = leftOk ? elbowOf("left") : NaN;
     const elbowR = rightOk ? elbowOf("right") : NaN;
@@ -151,12 +208,15 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
 
     const sides: Side[] = [...(leftOk ? (["left"] as const) : []), ...(rightOk ? (["right"] as const) : [])];
     const avgY = (pick: (s: Side) => number) => sides.reduce((sum, s) => sum + im[pick(s)].y, 0) / sides.length;
+    // No marked bar yet (docs/technical-plan.md §4.4): the bar is guessed from the wrists.
     const barY = avgY((s) => SIDE[s].wrist);
     const shoulderY = avgY((s) => SIDE[s].shoulder);
     // Hanging from a bar: wrists clearly above the head, not just above the shoulders
     // (arms held out sideways would otherwise pass).
     const hanging = barY < chin.y - (shoulderY - chin.y);
-    const chinOver = chin.y < barY - this.cfg.chinOverBarMargin;
+    const chinAboveBar = barY - chin.y;
+    const chinOver = chinAboveBar > this.cfg.chinOverBarMargin;
+    const wristVis = (im[LM.LEFT_WRIST].visibility + im[LM.RIGHT_WRIST].visibility) / 2;
 
     const hipsOk = allVisible(im, [LM.LEFT_HIP, LM.RIGHT_HIP], minVis);
     const hipMidI = midpoint(im[LM.LEFT_HIP], im[LM.RIGHT_HIP]);
@@ -171,8 +231,9 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
 
     // ---- state machine -------------------------------------------------------
     let finished: RepRecord | null = null;
+    let lockoutResolved: FaultVerdict | null = null;
     const startRep = () => {
-      this.resetRep(t);
+      this.rep = this.newRep(t);
       this.phase = "PULL";
     };
 
@@ -181,71 +242,101 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
         if (hanging && elbow >= this.cfg.hangAngle) this.phase = "HANG";
         break;
       case "HANG":
-        if (elbow < this.cfg.pullStartAngle) startRep();
+        if (elbow < this.cfg.pullStartAngle) {
+          lockoutResolved = this.resolveLockout();
+          startRep();
+        }
         break;
       case "PULL":
         if (chinOver) {
-          this.reachedTop = true;
+          this.rep.reachedTop = true;
           this.phase = "TOP";
-        } else if (elbow > this.minElbow + this.cfg.reboundDeg) {
+        } else if (elbow > this.rep.minElbow + this.cfg.reboundDeg) {
           this.phase = "LOWER"; // gave up before reaching the bar
-          this.maxElbowInLower = elbow;
+          this.rep.maxElbowInLower = elbow;
         }
         break;
       case "TOP":
         if (!chinOver) {
           this.phase = "LOWER";
-          this.maxElbowInLower = elbow;
+          this.rep.maxElbowInLower = elbow;
         }
         break;
       case "LOWER":
-        this.maxElbowInLower = Math.max(this.maxElbowInLower, elbow);
+        this.rep.maxElbowInLower = Math.max(this.rep.maxElbowInLower, elbow);
         if (elbow >= this.cfg.hangAngle) {
-          finished = this.finishRep(t, true);
+          finished = this.finishRep(t, view, null);
+          this.pending = {
+            repIndex: finished.index,
+            since: t,
+            elbow: new SustainedMax(this.common.faultMinFrames),
+            wristVisSum: 0,
+            frames: 0,
+          };
           this.phase = "HANG";
-        } else if (elbow < this.maxElbowInLower - this.cfg.reboundDeg) {
+        } else if (elbow < this.rep.maxElbowInLower - this.cfg.reboundDeg) {
           // Started the next pull without straightening the arms.
-          finished = this.finishRep(t, false);
+          const lockout = judge(
+            PULLUP_FAULTS.noLockout,
+            180 - this.rep.maxElbowInLower,
+            this.cfg.lockoutElbowFlexion,
+            this.cfg.lockoutBand,
+            true,
+          );
+          finished = this.finishRep(t, view, lockout);
           startRep();
         }
         break;
     }
 
     const inRep = this.phase === "PULL" || this.phase === "TOP" || this.phase === "LOWER";
+    const r = this.rep;
     if (inRep) {
-      this.minElbow = Math.min(this.minElbow, elbow);
+      r.minElbow = Math.min(r.minElbow, elbow);
       if (hipsOk) {
-        this.hipXMin = Math.min(this.hipXMin, hipMidI.x * aspect);
-        this.hipXMax = Math.max(this.hipXMax, hipMidI.x * aspect);
+        r.hipXMin = Math.min(r.hipXMin, hipMidI.x * aspect);
+        r.hipXMax = Math.max(r.hipXMax, hipMidI.x * aspect);
       }
-      if (Number.isFinite(hipAngle)) this.minHipAngle = Math.min(this.minHipAngle, hipAngle);
+      r.chinAboveBar.push(chinAboveBar);
+      r.negHipAngle.push(-hipAngle);
+      r.elbowDiff.push(leftOk && rightOk && elbow < 150 ? Math.abs(elbowL - elbowR) : NaN);
+      r.frames++;
+      if (chin.source === "mouth") r.mouthFrames++;
     }
-    const hipSwing = torsoLenI > 0 && this.hipXMax > this.hipXMin ? (this.hipXMax - this.hipXMin) / torsoLenI : 0;
+    const hipSwing = torsoLenI > 0 && r.hipXMax > r.hipXMin ? (r.hipXMax - r.hipXMin) / torsoLenI : 0;
+    if (inRep) r.hipSwing = hipSwing;
 
-    // ---- faults --------------------------------------------------------------
+    if (this.phase === "HANG" && this.pending) {
+      this.pending.elbow.push(elbow);
+      this.pending.wristVisSum += wristVis;
+      this.pending.frames++;
+      if (t - this.pending.since >= this.cfg.lockoutHoldMs) lockoutResolved = this.resolveLockout();
+    }
+
+    // ---- live faults (only clear-cut ones, beyond the uncertainty band) ------
+    const c = this.cfg;
+    const strict = c.mode === "strict";
     const detected: ActiveFault[] = [];
     if (inRep) {
-      if (hipSwing > this.cfg.maxHipSwing) {
+      if (strict && view === "side" && hipSwing > c.maxHipSwing + c.swingBand) {
         detected.push(fault(PULLUP_FAULTS.swing, [LM.LEFT_HIP, LM.RIGHT_HIP]));
       }
-      if (hipAngle < this.cfg.minHipAngle) {
+      if (strict && view === "side" && hipAngle < c.minHipAngle - c.kipBand) {
         detected.push(fault(PULLUP_FAULTS.kip, [LM.LEFT_HIP, LM.RIGHT_HIP, LM.LEFT_KNEE, LM.RIGHT_KNEE]));
       }
-      if (leftOk && rightOk && elbow < 150 && Math.abs(elbowL - elbowR) > this.cfg.asymmetryDeg) {
+      if (view === "front" && leftOk && rightOk && elbow < 150 && Math.abs(elbowL - elbowR) > c.asymmetryDeg + c.asymmetryBand) {
         detected.push(fault(PULLUP_FAULTS.asymmetry, [LM.LEFT_ELBOW, LM.RIGHT_ELBOW]));
       }
-      if (this.phase === "LOWER" && !this.reachedTop) {
+      if (this.phase === "LOWER" && !r.reachedTop) {
         detected.push(fault(PULLUP_FAULTS.chinNotOver, [LM.NOSE]));
       }
     }
     const live = this.tracker.frame(detected);
 
-    if (finished) {
-      this.flash = {
-        faults: finished.faults.map((f) => fault(f, [LM.LEFT_ELBOW, LM.RIGHT_ELBOW])),
-        until: t + FLASH_MS,
-      };
-    }
+    const flashNow: ActiveFault[] = [];
+    if (finished) flashNow.push(...finished.faults.map((f) => fault(f, [LM.LEFT_ELBOW, LM.RIGHT_ELBOW])));
+    if (lockoutResolved?.status === "fail") flashNow.push(fault(lockoutResolved.fault, [LM.LEFT_ELBOW, LM.RIGHT_ELBOW]));
+    if (flashNow.length) this.flash = { faults: flashNow, until: t + FLASH_MS };
     const flashing = this.flash && t <= this.flash.until ? this.flash.faults : [];
     const liveFaults = [...live, ...flashing.filter((f) => !live.some((l) => l.id === f.id))];
 
@@ -258,38 +349,91 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     return this.snapshot({
       angles,
       liveFaults,
+      view,
       debug: {
+        mode: c.mode,
         elbow: round(elbow),
-        minElbow: round(this.minElbow),
+        minElbow: round(r.minElbow),
         hanging,
         chinOver,
         chinSource: chin.source,
+        barSource: "wrists",
         "chinY - barY": round(chin.y - barY, 3),
-        reachedTop: this.reachedTop,
+        reachedTop: r.reachedTop,
         hipSwing: round(hipSwing, 2),
         hipAngle: round(hipAngle),
+        viewRatio: round(this.viewTracker.ratio, 2),
+        wristVis: round(wristVis, 2),
+        lockoutPending: this.pending !== null,
       },
     });
   }
 
-  private finishRep(t: number, lockedOut: boolean): RepRecord {
-    if (!this.reachedTop) this.tracker.addRepFault(PULLUP_FAULTS.chinNotOver);
-    if (!lockedOut) this.tracker.addRepFault(PULLUP_FAULTS.noLockout);
-    const faults = this.tracker.takeRepFaults();
-    const counted = this.reachedTop;
+  private repVerdicts(view: CameraView, hipSwing: number): FaultVerdict[] {
+    const r = this.rep;
+    const c = this.cfg;
+    const F = PULLUP_FAULTS;
+    const strict = c.mode === "strict";
+
+    let chin = judge(F.chinNotOver, r.chinAboveBar.value, c.chinOverBarMargin, c.chinBand, false);
+    chin = softenVerdict(chin, c.barFromWristsConfidence);
+    // Ears / nose are a rough chin proxy (filmed from behind): trust it less.
+    if (r.frames > 0 && r.mouthFrames / r.frames < 0.5) chin = softenVerdict(chin, 0.6);
+
+    const momentum = (def: FaultDef, measured: () => FaultVerdict) =>
+      !strict ? notApplicable(def, "mode_disabled") : view !== "side" ? notApplicable(def, "wrong_view") : measured();
+
+    return [
+      chin,
+      momentum(F.kip, () => judge(F.kip, -r.negHipAngle.value, c.minHipAngle, c.kipBand, false)),
+      momentum(F.swing, () => judge(F.swing, hipSwing, c.maxHipSwing, c.swingBand, true)),
+      view === "front"
+        ? judge(F.asymmetry, r.elbowDiff.value, c.asymmetryDeg, c.asymmetryBand, true)
+        : notApplicable(F.asymmetry, "wrong_view"),
+    ];
+  }
+
+  /** `lockout`: known now (arms never straightened), or null = judged later from the dead hang. */
+  private finishRep(t: number, view: CameraView, lockout: FaultVerdict | null): RepRecord {
+    const r = this.rep;
+    const hipSwing = r.hipSwing;
+    const verdicts = [...this.repVerdicts(view, hipSwing), ...(lockout ? [lockout] : [])];
+    const counted = r.reachedTop;
     if (counted) this.reps++;
     else this.partialReps++;
     const rec: RepRecord = {
       index: this.reps + this.partialReps,
       counted,
-      durationMs: t - this.repStart,
-      faults,
+      startMs: r.start,
+      durationMs: t - r.start,
+      faults: failsOf(verdicts),
+      verdicts,
       metrics: {
-        minElbow: round(this.minElbow),
-        minHipAngle: Number.isFinite(this.minHipAngle) ? round(this.minHipAngle) : NaN,
+        minElbow: round(r.minElbow),
+        chinAboveBar: round(r.chinAboveBar.value, 3),
+        minHipAngle: round(-r.negHipAngle.value),
+        hipSwing: round(hipSwing, 2),
       },
     };
     this.history = pushHistory(this.history, rec, this.common.historyLimit);
     return rec;
+  }
+
+  /** Judge the dead hang after the last full rep and attach it to that rep. */
+  private resolveLockout(): FaultVerdict | null {
+    const p = this.pending;
+    this.pending = null;
+    if (!p) return null;
+    const c = this.cfg;
+    let v: FaultVerdict;
+    if (p.frames === 0 || !Number.isFinite(p.elbow.value)) v = uncertain(PULLUP_FAULTS.noLockout, "low_quality");
+    else if (p.wristVisSum / p.frames < c.lockoutMinWristVisibility) v = uncertain(PULLUP_FAULTS.noLockout, "occluded", 180 - p.elbow.value);
+    else v = judge(PULLUP_FAULTS.noLockout, 180 - p.elbow.value, c.lockoutElbowFlexion, c.lockoutBand, true);
+    this.history = this.history.map((rec) => {
+      if (rec.index !== p.repIndex) return rec;
+      const verdicts = [...rec.verdicts, v];
+      return { ...rec, verdicts, faults: failsOf(verdicts) };
+    });
+    return v;
   }
 }

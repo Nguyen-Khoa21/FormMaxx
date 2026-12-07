@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { path, pullupFrame, type PullupPose } from "../test/synth";
+import type { PullupConfig } from "./config";
 import { PULLUP_FAULTS, PullupAnalyzer } from "./pullup";
-import type { AnalysisResult } from "./types";
+import type { AnalysisResult, VerdictStatus } from "./types";
 
-function run(elbows: number[], extra: (elbow: number, i: number) => Omit<PullupPose, "elbow"> = () => ({})) {
-  const a = new PullupAnalyzer();
+function run(elbows: number[], extra: (elbow: number, i: number) => Omit<PullupPose, "elbow"> = () => ({}), cfg: Partial<PullupConfig> = {}) {
+  const a = new PullupAnalyzer(cfg);
   let last: AnalysisResult | null = null;
   const phases = new Set<string>();
   elbows.forEach((elbow, i) => {
@@ -15,6 +16,11 @@ function run(elbows: number[], extra: (elbow: number, i: number) => Omit<PullupP
 }
 
 const faultsOf = (r: AnalysisResult, repFromEnd = 0) => r.history[repFromEnd]?.faults.map((f) => f.id) ?? [];
+const status = (r: AnalysisResult, id: string, rep = 0): VerdictStatus | undefined =>
+  r.history[rep]?.verdicts.find((v) => v.fault.id === id)?.status;
+const side = () => ({ view: "side" as const });
+/** Dead hang long enough to judge lockout. */
+const hang = (n = 30) => Array<number>(n).fill(175);
 
 describe("PullupAnalyzer", () => {
   it("counts a strict rep from dead hang to chin over bar", () => {
@@ -22,6 +28,7 @@ describe("PullupAnalyzer", () => {
     expect(result.reps).toBe(1);
     expect(result.partialReps).toBe(0);
     expect(faultsOf(result)).toEqual([]);
+    expect(status(result, PULLUP_FAULTS.chinNotOver.id)).toBe("pass");
     expect([...phases]).toEqual(expect.arrayContaining(["HANG", "PULL", "TOP", "LOWER"]));
   });
 
@@ -30,11 +37,26 @@ describe("PullupAnalyzer", () => {
     expect(result.reps).toBe(3);
   });
 
+  it("counts reps filmed from the side", () => {
+    const { result } = run(path([175, 45, 175, 40, 175]), side);
+    expect(result.view).toBe("side");
+    expect(result.reps).toBe(2);
+    expect(faultsOf(result)).toEqual([]);
+  });
+
   it("a half rep (chin never over bar) is partial and flagged", () => {
     const { result } = run(path([175, 90, 175]));
     expect(result.reps).toBe(0);
     expect(result.partialReps).toBe(1);
     expect(faultsOf(result)).toContain(PULLUP_FAULTS.chinNotOver.id);
+  });
+
+  it("chin judged against a bar guessed from the wrists has softened confidence", () => {
+    const { result } = run(path([175, 90, 175]));
+    const v = result.history[0].verdicts.find((x) => x.fault.id === PULLUP_FAULTS.chinNotOver.id)!;
+    expect(v.status).toBe("fail");
+    expect(v.confidence).toBeLessThan(0.95);
+    expect(v.confidence).toBeGreaterThan(0.5);
   });
 
   it("flags not locking out between reps", () => {
@@ -45,24 +67,54 @@ describe("PullupAnalyzer", () => {
     expect(faultsOf(result, 0)).not.toContain(PULLUP_FAULTS.noLockout.id);
   });
 
-  it("flags kipping (knees driven up)", () => {
-    const { result } = run(path([175, 45, 175]), (e) => ({ kneeRaise: e < 120 ? 60 : 0 }));
+  it("judges lockout from the dead hang after the last rep", () => {
+    const { result } = run([...path([175, 45, 175]), ...hang()]);
+    expect(status(result, PULLUP_FAULTS.noLockout.id)).toBe("pass");
+  });
+
+  it("lockout is uncertain when the bar hides the wrists", () => {
+    const { result } = run([...path([175, 45, 175]), ...hang()], (e) => ({ wristVis: e > 150 ? 0.6 : 0.99 }));
+    const v = result.history[0].verdicts.find((x) => x.fault.id === PULLUP_FAULTS.noLockout.id);
+    expect(v?.status).toBe("uncertain");
+    expect(v?.reason).toBe("occluded");
+  });
+
+  it("strict mode, side view: flags kipping (knees driven up)", () => {
+    const { result } = run(path([175, 45, 175]), (e) => ({ view: "side", kneeRaise: e < 120 ? 60 : 0 }));
     expect(result.reps).toBe(1);
     expect(faultsOf(result)).toContain(PULLUP_FAULTS.kip.id);
   });
 
-  it("flags swinging", () => {
-    const { result } = run(path([175, 45, 175]), (_e, i) => ({ hipX: Math.sin(i / 2) * 0.15 }));
+  it("strict mode, side view: flags swinging", () => {
+    const { result } = run(path([175, 45, 175]), (_e, i) => ({ view: "side", hipZ: Math.sin(i / 2) * 0.25 }));
     expect(faultsOf(result)).toContain(PULLUP_FAULTS.swing.id);
   });
 
-  it("flags uneven arms", () => {
-    const a = new PullupAnalyzer();
-    let r!: AnalysisResult;
-    path([175, 45, 175]).forEach((e, i) => {
-      r = a.update(pullupFrame({ elbow: e, elbowR: Math.min(180, e + 30) }, i * 33));
-    });
-    expect(r.history[0]?.faults.map((f) => f.id)).toContain(PULLUP_FAULTS.asymmetry.id);
+  it("kipping mode does not judge kip or swing", () => {
+    const { result } = run(
+      path([175, 45, 175]),
+      (e, i) => ({ view: "side", kneeRaise: e < 120 ? 60 : 0, hipZ: Math.sin(i / 2) * 0.25 }),
+      { mode: "kipping" },
+    );
+    expect(faultsOf(result)).toEqual([]);
+    expect(status(result, PULLUP_FAULTS.kip.id)).toBe("not_applicable");
+    expect(status(result, PULLUP_FAULTS.swing.id)).toBe("not_applicable");
+  });
+
+  it("front view does not judge kip or swing (wrong camera angle)", () => {
+    const { result } = run(path([175, 45, 175]), (e) => ({ kneeRaise: e < 120 ? 60 : 0 }));
+    expect(result.view).toBe("front");
+    const v = result.history[0].verdicts.find((x) => x.fault.id === PULLUP_FAULTS.kip.id);
+    expect(v?.status).toBe("not_applicable");
+    expect(v?.reason).toBe("wrong_view");
+  });
+
+  it("front view: flags uneven arms; side view does not judge it", () => {
+    const uneven = (e: number) => ({ elbowR: Math.min(180, e + 30) });
+    const front = run(path([175, 45, 175]), uneven).result;
+    expect(faultsOf(front)).toContain(PULLUP_FAULTS.asymmetry.id);
+    const fromSide = run(path([175, 45, 175]), (e) => ({ ...uneven(e), view: "side" })).result;
+    expect(status(fromSide, PULLUP_FAULTS.asymmetry.id)).toBe("not_applicable");
   });
 
   it("does not treat arms held out sideways as hanging", () => {

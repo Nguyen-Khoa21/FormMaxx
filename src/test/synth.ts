@@ -32,27 +32,40 @@ const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 // Squat
 // ---------------------------------------------------------------------------
 export interface SquatPose {
-  knee: number; // knee angle, degrees
-  lean?: number; // torso lean from vertical
+  knee: number; // knee angle (inner), degrees — 180 = straight
+  /** Shin forward lean from vertical. Default grows with depth like a real squat (max 40°). */
+  shinLean?: number;
+  /** Torso lean from vertical. Default = shin lean (torso parallel to the shin). */
+  lean?: number;
   view?: "side" | "front";
   valgus?: number; // front view: how far (m) each knee moves toward the midline
   heelLift?: number; // m the heel is raised
 }
 
+/** Default shin lean for a given knee angle. */
+export const shinLeanFor = (knee: number) => Math.min(40, (180 - knee) * 0.3);
+
 export function squatFrame(p: SquatPose, t: number): PoseFrame {
   const L = 0.45, T = 0.5;
-  const a = ((180 - p.knee) / 2) * DEG;
-  const lean = (p.lean ?? 15) * DEG;
+  const k = p.knee * DEG;
+  const s = (p.shinLean ?? shinLeanFor(p.knee)) * DEG;
+  const lean = (p.lean ?? p.shinLean ?? shinLeanFor(p.knee)) * DEG;
   const pts: Partial<Record<number, V3>> = {};
   const front = p.view === "front";
+
+  // Knee→ankle direction in the sagittal plane (forward, down): u = (−sin s, cos s).
+  // Rotating it by the knee angle k gives the knee→hip direction (hip goes back as k closes).
+  const ux = -Math.sin(s), uy = Math.cos(s);
+  const thighF = ux * Math.cos(k) - uy * Math.sin(k);
+  const thighY = ux * Math.sin(k) + uy * Math.cos(k);
 
   for (const side of [1, -1]) {
     const isLeft = side === 1;
     const ankle: V3 = front ? [0.2 * side, 0, 0] : [0, 0, 0.1 * side];
-    // Flexion goes along +x in side view, toward the camera (-z) in front view.
+    // Forward goes along +x in side view, toward the camera (-z) in front view.
     const fwd = (d: number): V3 => (front ? [0, 0, -d] : [d, 0, 0]);
-    const knee = add(add(ankle, fwd(L * Math.sin(a))), [front ? -(p.valgus ?? 0) * side : 0, -L * Math.cos(a), 0]);
-    const hip = add(add(knee, fwd(-L * Math.sin(a))), [front ? (p.valgus ?? 0) * side : 0, -L * Math.cos(a), 0]);
+    const knee = add(add(ankle, fwd(L * Math.sin(s))), [front ? -(p.valgus ?? 0) * side : 0, -L * Math.cos(s), 0]);
+    const hip = add(add(knee, fwd(L * thighF)), [front ? (p.valgus ?? 0) * side : 0, L * thighY, 0]);
     const heel = add(ankle, add(fwd(-0.06), [0, 0.05 - (p.heelLift ?? 0), 0]));
     const foot = add(ankle, add(fwd(0.15), [0, 0.06, 0]));
     const shoulder = add(hip, add(fwd(T * Math.sin(lean)), [0, -T * Math.cos(lean), 0]));
@@ -74,13 +87,16 @@ export function squatFrame(p: SquatPose, t: number): PoseFrame {
 }
 
 // ---------------------------------------------------------------------------
-// Pull-up (front view)
+// Pull-up
 // ---------------------------------------------------------------------------
 export interface PullupPose {
   elbow: number; // both elbows unless elbowR given
   elbowR?: number;
-  hipX?: number; // horizontal hip offset (m) — swinging
+  hipX?: number; // sideways hip offset (m)
+  hipZ?: number; // fore-aft hip offset (m) — swinging, visible from the side
   kneeRaise?: number; // degrees the thighs are raised forward
+  view?: "front" | "side";
+  wristVis?: number; // wrist visibility (the bar often hides the hands)
 }
 
 export function pullupFrame(p: PullupPose, t: number): PoseFrame {
@@ -102,7 +118,7 @@ export function pullupFrame(p: PullupPose, t: number): PoseFrame {
   const k = (p.kneeRaise ?? 0) * DEG;
   for (const side of [1, -1]) {
     const isLeft = side === 1;
-    const hip: V3 = [0.12 * side + (p.hipX ?? 0), shY + 0.5, 0];
+    const hip: V3 = [0.12 * side + (p.hipX ?? 0), shY + 0.5, p.hipZ ?? 0];
     const knee = add(hip, [0, 0.45 * Math.cos(k), -0.45 * Math.sin(k)]);
     pts[isLeft ? LM.LEFT_HIP : LM.RIGHT_HIP] = hip;
     pts[isLeft ? LM.LEFT_KNEE : LM.RIGHT_KNEE] = knee;
@@ -112,7 +128,15 @@ export function pullupFrame(p: PullupPose, t: number): PoseFrame {
   pts[LM.MOUTH_RIGHT] = [-0.03, shY - 0.18, 0];
   pts[LM.LEFT_EAR] = [0.07, shY - 0.21, 0];
   pts[LM.RIGHT_EAR] = [-0.07, shY - 0.21, 0];
-  return buildFrame(pts, t, { cx: 0.5, cy: 0.5, scale: 0.4 });
+  if (p.view === "side") {
+    // Turn the person 90° about the vertical axis: forward (−z) now points along +x in the image.
+    for (const key of Object.keys(pts)) {
+      const [x, y, z] = pts[Number(key)]!;
+      pts[Number(key)] = [-z, y, x];
+    }
+  }
+  const vis = p.wristVis === undefined ? {} : { [LM.LEFT_WRIST]: p.wristVis, [LM.RIGHT_WRIST]: p.wristVis };
+  return buildFrame(pts, t, { cx: 0.5, cy: 0.5, scale: 0.4 }, vis);
 }
 
 /** Linear ramp of values from a to b (inclusive) with roughly `step` spacing. */

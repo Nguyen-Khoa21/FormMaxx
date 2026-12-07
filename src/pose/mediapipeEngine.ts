@@ -22,6 +22,9 @@ export class MediaPipePoseEngine implements PoseEngine {
   readonly name: string;
   backend = "—";
   private landmarker: PoseLandmarker | null = null;
+  /** MediaPipe VIDEO mode needs strictly increasing timestamps across ALL calls, even across clips. */
+  private lastTs = -Infinity;
+  private tsOffset = 0;
   private readonly opts: MediaPipeEngineOptions;
 
   constructor(opts: MediaPipeEngineOptions) {
@@ -54,7 +57,12 @@ export class MediaPipePoseEngine implements PoseEngine {
 
   detect(source: HTMLVideoElement, timestampMs: number): PoseFrame | null {
     if (!this.landmarker || source.readyState < 2 || source.videoWidth === 0) return null;
-    const result = this.landmarker.detectForVideo(source, timestampMs);
+    // A new clip restarts at 0: shift it past the previous one, keeping the real
+    // spacing between frames (MediaPipe's internal filtering depends on it).
+    if (timestampMs + this.tsOffset <= this.lastTs) this.tsOffset = this.lastTs + 1000 - timestampMs;
+    const ts = timestampMs + this.tsOffset;
+    this.lastTs = ts;
+    const result = this.landmarker.detectForVideo(source, ts);
     const image = result.landmarks[0];
     const world = result.worldLandmarks[0];
     if (!image || !world) return null;

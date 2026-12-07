@@ -1,66 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-export type SourceKind = "none" | "webcam" | "file";
-
+/** An uploaded video file loaded into a <video> element (not played automatically). */
 export function useVideoSource() {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
   const urlRef = useRef<string | null>(null);
-  const [kind, setKind] = useState<SourceKind>("none");
   const [fileName, setFileName] = useState<string | null>(null);
+  /** Changes on every load, so the same file loaded twice is analyzed again. */
+  const [fileId, setFileId] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
-  const [deviceId, setDeviceId] = useState<string | undefined>();
 
   const release = useCallback(() => {
-    streamRef.current?.getTracks().forEach((t) => t.stop());
-    streamRef.current = null;
     if (urlRef.current) URL.revokeObjectURL(urlRef.current);
     urlRef.current = null;
     const v = videoRef.current;
     if (v) {
       v.pause();
-      v.srcObject = null;
       v.removeAttribute("src");
       v.load();
     }
   }, []);
-
-  const startWebcam = useCallback(
-    async (id?: string) => {
-      setError(null);
-      release();
-      try {
-        const size = { width: { ideal: 1280 }, height: { ideal: 720 } };
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: id ? { ...size, deviceId: { exact: id } } : { ...size, facingMode: "user" },
-          audio: false,
-        });
-        streamRef.current = stream;
-        const v = videoRef.current!;
-        v.srcObject = stream;
-        v.muted = true;
-        v.loop = false;
-        await v.play();
-        setKind("webcam");
-        setFileName(null);
-        setDeviceId(stream.getVideoTracks()[0]?.getSettings().deviceId);
-        const all = await navigator.mediaDevices.enumerateDevices();
-        setDevices(all.filter((d) => d.kind === "videoinput"));
-      } catch (err) {
-        setKind("none");
-        const name = err instanceof DOMException ? err.name : "";
-        setError(
-          name === "NotAllowedError"
-            ? "Trình duyệt đã chặn quyền truy cập camera. Hãy cho phép camera rồi thử lại."
-            : name === "NotFoundError"
-              ? "Không tìm thấy camera nào."
-              : `Không mở được camera: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    },
-    [release],
-  );
 
   const loadFile = useCallback(
     (file: File) => {
@@ -73,34 +31,30 @@ export function useVideoSource() {
       const url = URL.createObjectURL(file);
       urlRef.current = url;
       const v = videoRef.current!;
-      v.src = url;
+      v.preload = "auto";
       v.muted = true;
-      v.loop = true;
-      setKind("file");
+      v.loop = false;
+      v.src = url;
       setFileName(file.name);
-      v.play().catch(() => {
-        /* autoplay can be blocked; the user can press play */
-      });
+      setFileId((n) => n + 1);
     },
     [release],
   );
 
   const stop = useCallback(() => {
     release();
-    setKind("none");
     setFileName(null);
+    setFileId((n) => n + 1);
   }, [release]);
 
-  // On unmount (and on StrictMode / Fast Refresh effect re-runs) release the
-  // camera/blob and keep state in sync, so the UI never shows a dead source.
+  // On unmount (and on StrictMode / Fast Refresh effect re-runs) release the blob.
   useEffect(
     () => () => {
       release();
-      setKind("none");
       setFileName(null);
     },
     [release],
   );
 
-  return { videoRef, kind, fileName, error, devices, deviceId, startWebcam, loadFile, stop };
+  return { videoRef, fileName, fileId, hasFile: fileName !== null, error, loadFile, stop };
 }

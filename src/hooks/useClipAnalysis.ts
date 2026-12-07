@@ -1,0 +1,96 @@
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { extractPoseSequence, type ExtractProgress, type PoseClip } from "../pose/extractSequence";
+import type { PoseEngine } from "../pose/PoseEngine";
+
+export type ClipState =
+  | { status: "idle" }
+  | { status: "analyzing"; progress: ExtractProgress | null }
+  | { status: "done"; clip: PoseClip }
+  | { status: "error"; error: string };
+
+/**
+ * Runs the pose engine on every frame of the loaded file, once per file and
+ * engine (model variant). Exercise choice and thresholds don't need this
+ * step again — they only re-run the analyzers over the stored frames.
+ */
+export function useClipAnalysis(videoRef: RefObject<HTMLVideoElement | null>, engine: PoseEngine | null, fileId: number, hasFile: boolean) {
+  const [state, setState] = useState<ClipState>({ status: "idle" });
+  // Runs share one <video>: a new run waits until the cancelled one has fully stopped.
+  const previousRun = useRef<Promise<unknown>>(Promise.resolve());
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!hasFile || !v) {
+      setState({ status: "idle" });
+      return;
+    }
+    if (!engine) return; // model still loading — the effect re-runs when it is ready
+    const ctrl = new AbortController();
+    setState({ status: "analyzing", progress: null });
+    let lastUi = 0;
+    const run = previousRun.current.then(() => extractPoseSequence(v, engine, {
+      signal: ctrl.signal,
+      onProgress: (p) => {
+        const now = performance.now();
+        if (now - lastUi > 100 || p.done === p.total) {
+          lastUi = now;
+          setState({ status: "analyzing", progress: p });
+        }
+      },
+    }));
+    previousRun.current = run.catch(() => undefined);
+    run
+      .then((clip) => {
+        if (!ctrl.signal.aborted) setState({ status: "done", clip });
+      })
+      .catch((err: unknown) => {
+        if (ctrl.signal.aborted) return;
+        setState({ status: "error", error: err instanceof Error ? err.message : String(err) });
+      });
+    return () => ctrl.abort();
+  }, [videoRef, engine, fileId, hasFile]);
+
+  return state;
+}
+
+/** Index of the analyzed frame the video is currently showing. */
+export function usePlayhead(videoRef: RefObject<HTMLVideoElement | null>, clip: PoseClip | null): number {
+  const [index, setIndex] = useState(0);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || !clip) return;
+    const sync = () => {
+      const i = Math.min(clip.frames.length - 1, Math.max(0, Math.floor((v.currentTime * 1000) / clip.frameDurationMs)));
+      setIndex((prev) => (prev === i ? prev : i));
+    };
+    // Seeks / frame steps while paused: event driven. While playing: every animation frame.
+    let raf = 0;
+    const loop = () => {
+      sync();
+      raf = requestAnimationFrame(loop);
+    };
+    const onPlay = () => {
+      cancelAnimationFrame(raf);
+      loop();
+    };
+    const onPause = () => {
+      cancelAnimationFrame(raf);
+      sync();
+    };
+    const events = ["seeked", "timeupdate", "loadeddata"] as const;
+    events.forEach((e) => v.addEventListener(e, sync));
+    v.addEventListener("play", onPlay);
+    v.addEventListener("pause", onPause);
+    if (v.paused) sync();
+    else onPlay();
+    return () => {
+      cancelAnimationFrame(raf);
+      events.forEach((e) => v.removeEventListener(e, sync));
+      v.removeEventListener("play", onPlay);
+      v.removeEventListener("pause", onPause);
+    };
+  }, [videoRef, clip]);
+
+  return clip ? Math.min(index, clip.frames.length - 1) : 0;
+}

@@ -1,40 +1,60 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { drawPose } from "./components/drawPose";
 import { PlaybackControls } from "./components/PlaybackControls";
 import { AnglesPanel, DebugPanel, FaultPanel, HistoryPanel, RepPanel } from "./components/Panels";
-import { Button, Card, Segmented, Toggle } from "./components/ui";
+import { Button, Card, Segmented } from "./components/ui";
 import { VideoStage } from "./components/VideoStage";
-import { EXERCISES, type ExerciseId } from "./exercises";
+import { DEFAULT_OPTIONS, EXERCISES, type BarPosition, type ExerciseId, type PullupMode } from "./exercises";
+import { analyzeClip } from "./exercises/analyzeClip";
+import type { AnalysisResult } from "./exercises/types";
+import { useClipAnalysis, usePlayhead } from "./hooks/useClipAnalysis";
 import { usePoseEngine } from "./hooks/usePoseEngine";
-import { usePoseLoop } from "./hooks/usePoseLoop";
 import { useVideoSource } from "./hooks/useVideoSource";
 import type { ModelVariant } from "./pose/types";
 
 export default function App() {
   const [exerciseId, setExerciseId] = useState<ExerciseId>("squat");
   const [variant, setVariant] = useState<ModelVariant>("heavy");
-  const [resetKey, setResetKey] = useState(0);
-  const [mirrorWebcam, setMirrorWebcam] = useState(true);
-  const [smoothing, setSmoothing] = useState(true);
+  const [barPosition, setBarPosition] = useState<BarPosition>(DEFAULT_OPTIONS.barPosition);
+  const [pullupMode, setPullupMode] = useState<PullupMode>(DEFAULT_OPTIONS.pullupMode);
 
   const exercise = EXERCISES[exerciseId];
-  // A fresh analyzer per exercise / reset — keeps the analyzers stateless from React's view.
-  const analyzer = useMemo(() => exercise.create(), [exercise, resetKey]);
-
   const engineState = usePoseEngine(variant);
   const source = useVideoSource();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const mirrored = source.kind === "webcam" && mirrorWebcam;
 
-  const { result, fps } = usePoseLoop({
-    videoRef: source.videoRef,
-    canvasRef,
-    engine: engineState.engine,
-    analyzer,
-    mirrored,
-    smoothing,
-    active: source.kind !== "none",
-  });
+  // 1) Pose for every frame — once per file and model variant.
+  const clipState = useClipAnalysis(source.videoRef, engineState.engine, source.fileId, source.hasFile);
+  const clip = clipState.status === "done" ? clipState.clip : null;
+
+  // 2) Exercise analysis over the stored frames — cheap, re-runs when exercise/options change.
+  const analysis = useMemo(
+    () => (clip ? analyzeClip(exercise.create({ barPosition, pullupMode }), clip.frames) : null),
+    [clip, exercise, barPosition, pullupMode],
+  );
+
+  // 3) Review: show the frame under the playhead.
+  const frameIndex = usePlayhead(source.videoRef, clip);
+  const current: AnalysisResult | null = analysis?.perFrame[frameIndex] ?? null;
+  const summary: AnalysisResult | null =
+    analysis && current ? { ...current, reps: analysis.reps, partialReps: analysis.partialReps, history: analysis.history } : null;
+  const activeRep = useMemo(() => {
+    if (!analysis || !clip) return undefined;
+    const t = frameIndex * clip.frameDurationMs;
+    return analysis.history.find((r) => t >= r.startMs && t <= r.startMs + r.durationMs)?.index;
+  }, [analysis, clip, frameIndex]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const video = source.videoRef.current;
+    if (!canvas || !video) return;
+    if (!clip || !current) {
+      canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+    drawPose(canvas, video, clip.frames[frameIndex], current);
+  }, [clip, current, frameIndex, source.videoRef]);
 
   return (
     <div className="min-h-full">
@@ -72,11 +92,30 @@ export default function App() {
               onChange={setExerciseId}
               options={Object.values(EXERCISES).map((e) => ({ value: e.id, label: e.name }))}
             />
+            {exerciseId === "squat" ? (
+              <Segmented
+                size="sm"
+                value={barPosition}
+                onChange={setBarPosition}
+                options={[
+                  { value: "none", label: "Không tạ" },
+                  { value: "high", label: "High-bar" },
+                  { value: "low", label: "Low-bar" },
+                ]}
+              />
+            ) : (
+              <Segmented
+                size="sm"
+                value={pullupMode}
+                onChange={setPullupMode}
+                options={[
+                  { value: "strict", label: "Strict" },
+                  { value: "kipping", label: "Kipping" },
+                ]}
+              />
+            )}
             <div className="h-6 w-px bg-zinc-800" />
-            <Button variant={source.kind === "webcam" ? "primary" : "default"} onClick={() => source.startWebcam(source.deviceId)}>
-              ● Webcam
-            </Button>
-            <Button variant={source.kind === "file" ? "primary" : "default"} onClick={() => fileInput.current?.click()}>
+            <Button variant={source.hasFile ? "default" : "primary"} onClick={() => fileInput.current?.click()}>
               ⇪ Upload video
             </Button>
             <input
@@ -90,53 +129,28 @@ export default function App() {
                 e.target.value = "";
               }}
             />
-            {source.kind !== "none" && (
+            {source.hasFile && (
               <Button variant="ghost" onClick={source.stop}>
-                ■ Dừng
+                ✕ Bỏ video
               </Button>
             )}
-            <div className="ml-auto flex items-center gap-4">
-              <Toggle label="Làm mượt" checked={smoothing} onChange={setSmoothing} />
-              {source.kind === "webcam" && <Toggle label="Lật gương" checked={mirrorWebcam} onChange={setMirrorWebcam} />}
-              <Button variant="ghost" onClick={() => setResetKey((k) => k + 1)}>
-                ↺ Reset đếm
-              </Button>
-            </div>
           </div>
-
-          {source.kind === "webcam" && source.devices.length > 1 && (
-            <select
-              value={source.deviceId}
-              onChange={(e) => source.startWebcam(e.target.value)}
-              className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-200"
-            >
-              {source.devices.map((d, i) => (
-                <option key={d.deviceId} value={d.deviceId}>
-                  {d.label || `Camera ${i + 1}`}
-                </option>
-              ))}
-            </select>
-          )}
 
           {source.error && <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2 text-sm text-red-300">{source.error}</div>}
 
           <VideoStage
             videoRef={source.videoRef}
             canvasRef={canvasRef}
-            kind={source.kind}
-            mirrored={mirrored}
-            result={result}
+            hasFile={source.hasFile}
+            clip={clipState}
+            result={current}
             exercise={exercise}
             engineReady={engineState.status === "ready"}
             onDropFile={source.loadFile}
           />
 
-          {source.kind === "file" && (
-            <>
-              <PlaybackControls videoRef={source.videoRef} />
-              <p className="truncate text-xs text-zinc-500">{source.fileName}</p>
-            </>
-          )}
+          {clip && <PlaybackControls videoRef={source.videoRef} frameDurationMs={clip.frameDurationMs} />}
+          {source.hasFile && <p className="truncate text-xs text-zinc-500">{source.fileName}</p>}
 
           <Card title={`Góc quay cho ${exercise.name}`}>
             <p className="text-sm text-zinc-400">{exercise.cameraTip}</p>
@@ -144,11 +158,28 @@ export default function App() {
         </section>
 
         <aside className="space-y-4">
-          <RepPanel result={result} exercise={exercise} />
-          <FaultPanel result={result} />
-          <AnglesPanel result={result} />
-          <HistoryPanel result={result} />
-          <DebugPanel result={result} fps={fps} backend={engineState.engine?.backend ?? "—"} />
+          <RepPanel result={summary} exercise={exercise} />
+          <FaultPanel result={current} />
+          <AnglesPanel result={current} />
+          <HistoryPanel
+            result={summary}
+            activeRep={activeRep}
+            onSelect={(r) => {
+              const v = source.videoRef.current;
+              if (!v || !clip) return;
+              v.pause();
+              v.currentTime = r.startMs / 1000; // frame timestamps are frame centres
+            }}
+          />
+          <DebugPanel
+            result={current}
+            info={{
+              backend: engineState.engine?.backend ?? "—",
+              frame: clip ? `${frameIndex + 1} / ${clip.frames.length}` : "—",
+              fps: clip ? clip.fps.toFixed(2) : "—",
+              detected: clip ? `${Math.round((clip.frames.filter(Boolean).length / clip.frames.length) * 100)}%` : "—",
+            }}
+          />
         </aside>
       </main>
     </div>

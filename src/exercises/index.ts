@@ -1,6 +1,15 @@
+import type { BarPosition, PullupMode } from "./config";
 import { PullupAnalyzer } from "./pullup";
 import { SquatAnalyzer } from "./squat";
 import type { ExerciseAnalyzer, ExerciseId } from "./types";
+
+/** User-facing options that change how faults are judged. */
+export interface ExerciseOptions {
+  barPosition: BarPosition;
+  pullupMode: PullupMode;
+}
+
+export const DEFAULT_OPTIONS: ExerciseOptions = { barPosition: "none", pullupMode: "strict" };
 
 export interface ExerciseMeta {
   id: ExerciseId;
@@ -8,7 +17,7 @@ export interface ExerciseMeta {
   cameraTip: string;
   /** Ordered phases of one rep, for the phase tracker UI. */
   phases: ReadonlyArray<{ id: string; label: string }>;
-  create: () => ExerciseAnalyzer;
+  create: (opts: ExerciseOptions) => ExerciseAnalyzer;
 }
 
 export const EXERCISES: Record<ExerciseId, ExerciseMeta> = {
@@ -16,7 +25,7 @@ export const EXERCISES: Record<ExerciseId, ExerciseMeta> = {
     id: "squat",
     name: "Squat",
     cameraTip:
-      "Đặt camera ngang hông, NGHIÊNG 45–90° so với người để đo độ sâu và độ gập thân. Quay CHÍNH DIỆN nếu muốn kiểm tra gối chụm. Cần thấy cả người từ đầu tới bàn chân.",
+      "Quay NGANG (bên cạnh), camera ngang hông, thấy cả người từ đầu tới bàn chân: đo được độ sâu, độ đổ thân, nhấc gót và đứng thẳng ở đỉnh. Quay CHÍNH DIỆN chỉ để sàng lọc gối chụm và lệch trái/phải — từ một camera đây chỉ là cờ cảnh báo, không phải số đo 3D.",
     phases: [
       { id: "SETUP", label: "Chuẩn bị" },
       { id: "TOP", label: "Đứng" },
@@ -24,13 +33,13 @@ export const EXERCISES: Record<ExerciseId, ExerciseMeta> = {
       { id: "BOTTOM", label: "Đáy" },
       { id: "ASCENT", label: "Đứng lên" },
     ],
-    create: () => new SquatAnalyzer(),
+    create: (opts) => new SquatAnalyzer({ barPosition: opts.barPosition }),
   },
   pullup: {
     id: "pullup",
     name: "Pull-up",
     cameraTip:
-      "Đặt camera CHÍNH DIỆN hoặc SAU LƯNG, thấy được thanh xà, hai tay và hông. Quay nghiêng nếu muốn kiểm tra đu người.",
+      "Quay NGANG (bên cạnh), thấy rõ thanh xà, đầu, tay và hông: đo được cằm qua xà, duỗi tay, đu người và co gối lấy đà. Quay CHÍNH DIỆN hoặc SAU LƯNG chỉ khi muốn kiểm tra kéo lệch tay.",
     phases: [
       { id: "SETUP", label: "Chuẩn bị" },
       { id: "HANG", label: "Treo" },
@@ -38,8 +47,9 @@ export const EXERCISES: Record<ExerciseId, ExerciseMeta> = {
       { id: "TOP", label: "Qua xà" },
       { id: "LOWER", label: "Hạ xuống" },
     ],
-    create: () => new PullupAnalyzer(),
+    create: (opts) => new PullupAnalyzer({ mode: opts.pullupMode }),
   },
 };
 
+export type { BarPosition, PullupMode } from "./config";
 export type { AnalysisResult, ExerciseAnalyzer, ExerciseId } from "./types";

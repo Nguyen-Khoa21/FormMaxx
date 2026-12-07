@@ -10,7 +10,7 @@ export interface PoseEngine {
   /** Which compute backend ended up being used (e.g. "GPU", "CPU"). */
   readonly backend: string;
   init(): Promise<void>;
-  /** `timestampMs` must strictly increase between calls. */
+  /** `timestampMs` is stored on the returned frame (e.g. media time of the frame). */
   detect(source: HTMLVideoElement, timestampMs: number): PoseFrame | null;
   dispose(): void;
 }

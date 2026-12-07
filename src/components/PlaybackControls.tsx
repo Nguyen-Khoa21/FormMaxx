@@ -9,13 +9,14 @@ const fmt = (s: number) => {
 
 const RATES = ["0.25", "0.5", "1"] as const;
 
-/** Controls for an uploaded clip: play/pause, seek, slow-motion, loop. */
-export function PlaybackControls({ videoRef }: { videoRef: RefObject<HTMLVideoElement | null> }) {
+/** Controls for reviewing an analyzed clip: play/pause, frame step, seek, slow-motion, loop. */
+export function PlaybackControls({ videoRef, frameDurationMs }: { videoRef: RefObject<HTMLVideoElement | null>; frameDurationMs: number }) {
+  const step = frameDurationMs / 1000;
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [paused, setPaused] = useState(true);
   const [rate, setRate] = useState<(typeof RATES)[number]>("1");
-  const [loop, setLoop] = useState(true);
+  const [loop, setLoop] = useState(false);
 
   useEffect(() => {
     const v = videoRef.current;
@@ -41,22 +42,22 @@ export function PlaybackControls({ videoRef }: { videoRef: RefObject<HTMLVideoEl
       </Button>
       <Button
         variant="ghost"
-        title="Lùi 1 frame (~1/30s)"
+        title="Lùi 1 khung"
         onClick={() => {
           if (!v) return;
           v.pause();
-          v.currentTime = Math.max(0, v.currentTime - 1 / 30);
+          v.currentTime = Math.max(step / 2, v.currentTime - step);
         }}
       >
         ◀︎
       </Button>
       <Button
         variant="ghost"
-        title="Tới 1 frame (~1/30s)"
+        title="Tới 1 khung"
         onClick={() => {
           if (!v) return;
           v.pause();
-          v.currentTime = Math.min(v.duration, v.currentTime + 1 / 30);
+          v.currentTime = Math.min(v.duration, v.currentTime + step);
         }}
       >
         ▶︎

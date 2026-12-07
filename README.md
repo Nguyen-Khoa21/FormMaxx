@@ -1,14 +1,15 @@
 # FormMaxx · Form Tracking Lab
 
 A web test environment for **gym exercise form tracking** based on body joints (pose estimation).
-v1 supports **Squat** and **Pull-up**, with input from a **webcam** or an **uploaded video**.
+v1 supports **Squat** and **Pull-up** from an **uploaded video**. There is no live webcam mode: accuracy comes first.
 
 Features:
 
-- Realtime skeleton + joint angles (3D, computed from world landmarks)
+- Every frame of the video is analyzed (the app seeks frame by frame, so nothing is skipped on a slow machine), then the clip can be reviewed
+- Skeleton + joint angles (3D, computed from world landmarks) synced to the playhead
 - Rep counting + movement phases (state machine with hysteresis)
-- Form-fault warnings (live + summary per rep), with partial reps counted separately
-- Uploaded video playback controls: play/pause, step frame by frame, 0.25×/0.5×/1× speed, loop
+- Per-rep verdicts for every fault: pass / fail / uncertain (near threshold, joints hidden) / not applicable (wrong camera view or mode)
+- Review controls: play/pause, step one real frame, 0.25×/0.5×/1× speed, loop; click a rep in the history to jump to it
 - Debug panel with raw values for threshold tuning
 
 ## Running it
@@ -22,14 +23,13 @@ npm run test       # unit tests for geometry + analyzers
 npm run build      # typecheck + production build
 ```
 
-The webcam needs `localhost` or HTTPS. The model (~30 MB for heavy) is downloaded from Google Storage on first run.
+Analysis is slower than real time (every frame is decoded and run through the model). The model (~30 MB for heavy) is downloaded from Google Storage on first run.
 
 ## Technology
 
 | Layer | Choice |
 | --- | --- |
 | Pose engine | **MediaPipe Pose Landmarker (BlazePose)** via `@mediapipe/tasks-vision`: 33 landmarks + 3D world coordinates (meters), runs in the browser on WebGL/GPU, with lite/full/heavy variants |
-| Smoothing | One Euro Filter (removes jitter, adds little latency) |
 | UI | React 19 + TypeScript + Vite + Tailwind CSS v4 |
 | Test | Vitest + synthetic landmark sequences |
 
@@ -51,9 +51,9 @@ The pose engine sits behind the `PoseEngine` interface (`src/pose/PoseEngine.ts`
 ```
 src/
   pose/        PoseEngine interface, MediaPipe implementation, landmark indices
-  geometry/    joint angles, One Euro smoothing
+  geometry/    joint angles
   exercises/   pure-TS analyzers (squat, pullup), config.ts = all thresholds
-  hooks/       video source (webcam/file), pose loop (rAF -> detect -> analyze -> draw)
+  hooks/       video file source, whole-clip analysis (seek every frame -> detect), playhead sync
   components/  VideoStage, panels, skeleton drawing
   test/        synthetic landmark generator for tests
 ```
@@ -62,7 +62,7 @@ src/
 
 ## Tuning thresholds
 
-All thresholds live in [`src/exercises/config.ts`](src/exercises/config.ts) (knee depth angle, maximum torso lean, valgus ratio, lockout angle, swing/kip, …).
+All thresholds live in [`src/exercises/config.ts`](src/exercises/config.ts) (depth, torso vs shin, knee-caving FPPA, lockout, swing/kip, … each with an uncertainty band).
 Open the **Debug** panel in the app to see the raw values while tuning, then run `npm run test` to make sure the logic is still correct.
 
 ## Camera tips

@@ -46,3 +46,19 @@ export function imageDx(a: P2, b: P2, aspect: number): number {
 export function midpoint<T extends P3>(a: T, b: T): P3 {
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 };
 }
+
+/**
+ * Frontal plane projection angle (FPPA) of one leg, read from a front-on image:
+ * 180° − the 2D hip–knee–ankle angle. Positive when the knee sits closer to the
+ * body midline than the hip–ankle line (knee caving in), negative when it bows out.
+ * This is a 2D screening measure, NOT the 3D knee valgus angle.
+ */
+export function signedFppa(hip: P2, knee: P2, ankle: P2, midlineX: number, aspect: number): number {
+  const flat = (p: P2): P3 => ({ x: p.x * aspect, y: p.y, z: 0 });
+  const dev = 180 - jointAngle(flat(hip), flat(knee), flat(ankle));
+  if (!Number.isFinite(dev) || ankle.y === hip.y) return NaN;
+  const t = (knee.y - hip.y) / (ankle.y - hip.y);
+  const lineX = hip.x + (ankle.x - hip.x) * t;
+  const medial = Math.abs(knee.x - midlineX) < Math.abs(lineX - midlineX);
+  return medial ? dev : -dev;
+}
