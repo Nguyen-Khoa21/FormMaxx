@@ -16,6 +16,9 @@ export type ClipState =
  * `enabled = false` pauses it (the <video> is needed for something else, e.g.
  * reviewing imported poses). A finished result is kept, so turning it back on
  * shows it again without re-analyzing; an unfinished run starts over.
+ *
+ * `preloaded`: poses of this file kept from an earlier visit (history) — used
+ * as is, no analysis.
  */
 export function useClipAnalysis(
   videoRef: RefObject<HTMLVideoElement | null>,
@@ -23,17 +26,23 @@ export function useClipAnalysis(
   fileId: number,
   hasFile: boolean,
   enabled = true,
+  preloaded: PoseClip | null = null,
 ) {
   const [state, setState] = useState<ClipState>({ status: "idle" });
   // Runs share one <video>: a new run waits until the cancelled one has fully stopped.
   const previousRun = useRef<Promise<unknown>>(Promise.resolve());
-  const finished = useRef<{ fileId: number; engine: PoseEngine; clip: PoseClip } | null>(null);
+  const finished = useRef<{ fileId: number; engine: PoseEngine | null; clip: PoseClip } | null>(null);
 
   useEffect(() => {
     const v = videoRef.current;
     if (!hasFile || !v) {
       finished.current = null;
       setState({ status: "idle" });
+      return;
+    }
+    if (preloaded) {
+      finished.current = { fileId, engine, clip: preloaded };
+      setState({ status: "done", clip: preloaded });
       return;
     }
     if (!engine) return; // model still loading — the effect re-runs when it is ready
@@ -71,7 +80,7 @@ export function useClipAnalysis(
         setState({ status: "error", error: err instanceof Error ? err.message : String(err) });
       });
     return () => ctrl.abort();
-  }, [videoRef, engine, fileId, hasFile, enabled]);
+  }, [videoRef, engine, fileId, hasFile, enabled, preloaded]);
 
   return state;
 }

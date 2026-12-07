@@ -4,6 +4,7 @@ import { PlaybackControls } from "./components/PlaybackControls";
 import { Upgrade3D } from "./components/Upgrade3D";
 import { AnglesPanel, DebugPanel, FaultPanel, HistoryPanel, RepPanel } from "./components/Panels";
 import { PasserByNotice } from "./components/PasserByNotice";
+import { SessionHistory } from "./components/SessionHistory";
 import { Button, Card, Segmented } from "./components/ui";
 import { VideoStage } from "./components/VideoStage";
 import { DEFAULT_OPTIONS, EXERCISES, type BarPosition, type ExerciseId, type PullupMode } from "./exercises";
@@ -12,12 +13,46 @@ import type { AnalysisResult } from "./exercises/types";
 import { useClipAnalysis, usePlayhead, type ClipState } from "./hooks/useClipAnalysis";
 import { usePoseEngine } from "./hooks/usePoseEngine";
 import { useServer3D } from "./hooks/useServer3D";
+import { useSessionHistory } from "./hooks/useSessionHistory";
 import { useVideoSource } from "./hooks/useVideoSource";
 import type { PoseClip } from "./pose/extractSequence";
 import { mismatchWarnings, parsePoseFile, type ImportedClip } from "./pose/importClip";
 import { alignToSubject } from "./pose/alignImported";
 import { otherPeopleRanges, selectSubject, type SubjectPick, type TrackedClip } from "./pose/selectSubject";
 import { diffRuns } from "./pose/server3d";
+import {
+  clipBytes,
+  findSameFile,
+  lastSessionId,
+  newSessionId,
+  setLastSessionId,
+  summarize,
+  type SessionData,
+  type SessionMeta,
+} from "./storage/history";
+
+/** What an analysis reopened from history brings back, applied when its file is loaded. */
+interface Restore {
+  fileId: number;
+  browserClip: PoseClip | null;
+  imported: ImportedClip | null;
+  use3D: boolean;
+  pick: SubjectPick | null;
+}
+
+function thumbnailOf(video: HTMLVideoElement | null): string | null {
+  if (!video || video.readyState < 2 || !video.videoWidth) return null;
+  const w = 160;
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = Math.round((w * video.videoHeight) / video.videoWidth);
+  try {
+    c.getContext("2d")?.drawImage(video, 0, 0, c.width, c.height);
+    return c.toDataURL("image/jpeg", 0.7);
+  } catch {
+    return null;
+  }
+}
 
 export default function App() {
   const [exerciseId, setExerciseId] = useState<ExerciseId>("squat");
@@ -30,6 +65,13 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const poseFileInput = useRef<HTMLInputElement>(null);
+  const history = useSessionHistory();
+  /** The analysis being shown, as stored in history (null: not stored, e.g. after deleting it). */
+  const session = useRef<SessionMeta | null>(null);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [restore, setRestore] = useState<Restore | null>(null);
+  /** The user opened something themselves: don't reopen the last analysis over it. */
+  const userOpened = useRef(false);
 
   // Poses computed outside the browser (server/pose3d, e.g. SAM 3D Body) for the loaded video.
   const [imported, setImported] = useState<ImportedClip | null>(null);
@@ -37,16 +79,21 @@ export default function App() {
   const [importError, setImportError] = useState<string | null>(null);
   /** Last finished MediaPipe run of this file, kept to show what the 3D poses changed. */
   const [browserClip, setBrowserClip] = useState<PoseClip | null>(null);
+  const [pick, setPick] = useState<SubjectPick | null>(null);
+  const restored = restore && restore.fileId === source.fileId ? restore : null;
   useEffect(() => {
-    setImported(null);
-    setUseImported(false);
+    // New file: start clean, or from what history kept of it.
+    setImported(restored?.imported ?? null);
+    setUseImported(!!restored?.imported && restored.use3D);
     setImportError(null);
-    setBrowserClip(null);
+    setBrowserClip(restored?.browserClip ?? null);
+    setPick(restored?.pick ?? null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [source.fileId]);
   const showingImported = useImported && imported !== null;
 
   // 1) Everyone the model sees, in every frame — once per file (paused while reviewing imported poses).
-  const browserState = useClipAnalysis(source.videoRef, engineState.engine, source.fileId, source.hasFile, !showingImported);
+  const browserState = useClipAnalysis(source.videoRef, engineState.engine, source.fileId, source.hasFile, !showingImported, restored?.browserClip ?? null);
   useEffect(() => {
     if (browserState.status === "done") setBrowserClip(browserState.clip);
   }, [browserState]);
@@ -54,7 +101,8 @@ export default function App() {
   // 1b) Meanwhile the local 3D service (server/pose3d/api.py) analyzes the same clip; its poses take over when ready.
   //     It takes over only once MediaPipe is through (or can't run): the two share the <video>,
   //     and the browser run decides who the athlete is and what the 3D poses changed.
-  const server3d = useServer3D(source.file, source.fileId);
+  //     (Not again for an analysis reopened from history with its 3D poses.)
+  const server3d = useServer3D(restored?.imported ? null : source.file, source.fileId);
   const browserSettled = browserClip !== null || browserState.status === "error" || engineState.status === "error";
   const adopted = useRef<unknown>(null);
   useEffect(() => {
@@ -74,9 +122,7 @@ export default function App() {
   // 2) Who is the athlete (ignores passers-by, flags frames where they hide the athlete).
   //    The user can click on a person to override the automatic choice.
   //    Imported poses (one person per frame) are matched against the athlete the browser run tracked.
-  /** In frames of the browser run when there is one (imported clips can have another frame rate). */
-  const [pick, setPick] = useState<SubjectPick | null>(null);
-  useEffect(() => setPick(null), [source.fileId]);
+  //    `pick` is in frames of the browser run when there is one (imported clips can have another frame rate).
   const browserTracked = useMemo(() => (browserClip ? selectSubject(browserClip.candidates, { pick }) : null), [browserClip, pick]);
   const trackedOf = useCallback(
     (c: PoseClip) =>
@@ -119,6 +165,132 @@ export default function App() {
     return diffRuns(history(browserClip), history(imported));
   }, [imported, browserClip, clip, analysis, analyze, trackedOf]);
 
+  // 5) History: every analysis is kept in the browser, so a reload or a later visit shows it again.
+  const openFile = useCallback(
+    (file: File, from?: { meta: SessionMeta; data: SessionData }) => {
+      const fileId = source.loadFile(file);
+      if (fileId === null) return;
+      const now = Date.now();
+      if (from) {
+        const { meta, data } = from;
+        setRestore({ fileId, browserClip: data.browserClip, imported: data.imported, use3D: meta.use3D, pick: meta.pick });
+        setExerciseId(meta.exerciseId);
+        setBarPosition(meta.barPosition);
+        setPullupMode(meta.pullupMode);
+        session.current = { ...meta, updatedAt: now };
+        void history.save(session.current);
+      } else {
+        setRestore(null);
+        session.current = {
+          id: newSessionId(),
+          createdAt: now,
+          updatedAt: now,
+          fileName: file.name,
+          fileSize: file.size,
+          fileLastModified: file.lastModified,
+          fileType: file.type,
+          exerciseId,
+          barPosition,
+          pullupMode,
+          use3D: true,
+          pick: null,
+          summary: null,
+          has3D: false,
+          thumbnail: null,
+          bytes: file.size,
+        };
+        // The video first: a reload before the analysis ends still finds it (and analyzes it again).
+        void history.save(session.current, { id: session.current.id, video: file, browserClip: null, imported: null });
+      }
+      setSessionId(session.current.id);
+      setLastSessionId(session.current.id);
+    },
+    [source, history, exerciseId, barPosition, pullupMode],
+  );
+
+  /** A file picked or dropped: one analyzed before opens with its saved result. */
+  const openUpload = useCallback(
+    async (file: File) => {
+      userOpened.current = true;
+      const same = findSameFile(history.sessions, file);
+      const saved = same ? await history.load(same.id).catch(() => null) : null;
+      openFile(file, saved ? { meta: saved.meta, data: { ...saved.data, video: file } } : undefined);
+    },
+    [history, openFile],
+  );
+
+  const openSession = useCallback(
+    async (id: string) => {
+      userOpened.current = true;
+      const saved = await history.load(id).catch(() => null);
+      if (!saved) {
+        void history.remove(id); // its video was never stored (e.g. out of space)
+        return;
+      }
+      const { meta, data } = saved;
+      openFile(new File([data.video], meta.fileName, { type: meta.fileType || "video/mp4", lastModified: meta.fileLastModified }), saved);
+    },
+    [history, openFile],
+  );
+
+  // Reopen the last analysis after a reload (unless the user already picked something).
+  const startupDone = useRef(false);
+  useEffect(() => {
+    if (startupDone.current) return;
+    startupDone.current = true;
+    const id = lastSessionId();
+    if (!id) return;
+    void history.load(id).then((saved) => {
+      if (!saved || userOpened.current) return;
+      const { meta, data } = saved;
+      openFile(new File([data.video], meta.fileName, { type: meta.fileType || "video/mp4", lastModified: meta.fileLastModified }), saved);
+    }, () => {});
+  }, [history, openFile]);
+
+  // Save the poses as they come in (not the ones just restored from history).
+  useEffect(() => {
+    const s = session.current;
+    if (!s || !browserClip || browserClip === restored?.browserClip) return;
+    s.thumbnail = thumbnailOf(source.videoRef.current) ?? s.thumbnail;
+    s.bytes = s.fileSize + clipBytes(browserClip) + clipBytes(imported);
+    void history.save({ ...s, updatedAt: Date.now() }, { id: s.id, browserClip });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [browserClip]);
+  useEffect(() => {
+    const s = session.current;
+    if (!s || !imported || imported === restored?.imported) return;
+    s.has3D = true;
+    s.bytes = s.fileSize + clipBytes(browserClip) + clipBytes(imported);
+    void history.save({ ...s, updatedAt: Date.now() }, { id: s.id, imported });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [imported]);
+  // Settings and the result summary: small, saved shortly after they settle.
+  useEffect(() => {
+    const s = session.current;
+    if (!s || s.id !== sessionId) return;
+    const t = setTimeout(() => {
+      Object.assign(s, {
+        exerciseId,
+        barPosition,
+        pullupMode,
+        use3D: useImported,
+        pick,
+        summary: analysis ? summarize(analysis, showingImported ? imported.engine : "MediaPipe") : s.summary,
+      });
+      void history.save({ ...s });
+    }, 400);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId, exerciseId, barPosition, pullupMode, useImported, pick, analysis]);
+
+  const closeVideo = () => {
+    source.stop();
+    session.current = null;
+    setSessionId(null);
+    setRestore(null);
+    setLastSessionId(null);
+  };
+
   // 4) Review: show the frame under the playhead.
   const frameIndex = usePlayhead(source.videoRef, clip);
   const occluded = tracked?.occluded[frameIndex] ?? false;
@@ -131,6 +303,20 @@ export default function App() {
     return analysis.history.find((r) => t >= r.startMs && t <= r.startMs + r.durationMs)?.index;
   }, [analysis, clip, frameIndex]);
 
+  // Poses can be ready before the video is (reopened from history): draw again once its size is known.
+  const [videoSize, setVideoSize] = useState("");
+  useEffect(() => {
+    const v = source.videoRef.current;
+    if (!v) return;
+    const onSize = () => setVideoSize(`${v.videoWidth}x${v.videoHeight}`);
+    v.addEventListener("loadedmetadata", onSize);
+    v.addEventListener("resize", onSize);
+    return () => {
+      v.removeEventListener("loadedmetadata", onSize);
+      v.removeEventListener("resize", onSize);
+    };
+  }, [source.videoRef]);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     const video = source.videoRef.current;
@@ -140,7 +326,7 @@ export default function App() {
       return;
     }
     drawPose(canvas, video, tracked.subject[frameIndex], current, tracked.others[frameIndex]);
-  }, [tracked, current, frameIndex, source.videoRef]);
+  }, [tracked, current, frameIndex, source.videoRef, videoSize]);
 
   return (
     <div className="min-h-full">
@@ -201,12 +387,12 @@ export default function App() {
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];
-                if (f) source.loadFile(f);
+                if (f) void openUpload(f);
                 e.target.value = "";
               }}
             />
             {source.hasFile && (
-              <Button variant="ghost" onClick={source.stop}>
+              <Button variant="ghost" onClick={closeVideo}>
                 ✕ Bỏ video
               </Button>
             )}
@@ -273,7 +459,7 @@ export default function App() {
             result={current}
             exercise={exercise}
             engineReady={showingImported || engineState.status === "ready"}
-            onDropFile={source.loadFile}
+            onDropFile={(f) => void openUpload(f)}
             people={tracked?.people ?? 0}
             occluded={occluded}
             onPickSubject={(x, y) => {
@@ -298,6 +484,22 @@ export default function App() {
             />
           )}
           {source.hasFile && <p className="truncate text-xs text-zinc-500">{source.fileName}</p>}
+
+          <SessionHistory
+            sessions={history.sessions}
+            currentId={sessionId}
+            error={history.error}
+            onOpen={(id) => void openSession(id)}
+            onDelete={(id) => {
+              if (id === session.current?.id) {
+                session.current = null;
+                setSessionId(null);
+                setLastSessionId(null);
+              }
+              void history.remove(id);
+            }}
+            onDismissError={history.dismissError}
+          />
 
           <Card title={`Góc quay cho ${exercise.name}`}>
             <p className="text-sm text-zinc-400">{exercise.cameraTip}</p>

@@ -8,6 +8,7 @@ export function useVideoSource() {
   const fileName = file?.name ?? null;
   /** Changes on every load, so the same file loaded twice is analyzed again. */
   const [fileId, setFileId] = useState(0);
+  const idRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
 
   const release = useCallback(() => {
@@ -22,10 +23,11 @@ export function useVideoSource() {
   }, []);
 
   const loadFile = useCallback(
-    (file: File) => {
+    /** Returns the new fileId (null if the file was refused). */
+    (file: File): number | null => {
       if (!file.type.startsWith("video/")) {
         setError("File không phải video.");
-        return;
+        return null;
       }
       setError(null);
       release();
@@ -37,7 +39,8 @@ export function useVideoSource() {
       v.loop = false;
       v.src = url;
       setFile(file);
-      setFileId((n) => n + 1);
+      setFileId(++idRef.current);
+      return idRef.current;
     },
     [release],
   );
@@ -45,7 +48,7 @@ export function useVideoSource() {
   const stop = useCallback(() => {
     release();
     setFile(null);
-    setFileId((n) => n + 1);
+    setFileId(++idRef.current);
   }, [release]);
 
   // On unmount (and on StrictMode / Fast Refresh effect re-runs) release the blob.
