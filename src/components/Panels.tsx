@@ -1,9 +1,29 @@
 import type { ExerciseMeta } from "../exercises";
-import type { AnalysisResult } from "../exercises/types";
+import type { AnalysisResult, FaultVerdict, RepRecord } from "../exercises/types";
 import { Card } from "./ui";
 
+const REASON_LABEL: Record<NonNullable<FaultVerdict["reason"]>, string> = {
+  wrong_view: "góc máy không phù hợp",
+  occluded: "khớp bị che",
+  near_threshold: "sát ngưỡng",
+  low_quality: "không đủ dữ liệu",
+  mode_disabled: "tắt theo chế độ",
+};
+
+const hasUncertain = (r: RepRecord) => r.verdicts.some((v) => v.status === "uncertain");
+
+function verdictTitle(v: FaultVerdict): string {
+  const parts = [`${v.fault.label}: ${v.status}`, `độ tin cậy lỗi ${Math.round(v.confidence * 100)}%`];
+  if (v.measured !== undefined) parts.push(`đo ${Math.round(v.measured * 1000) / 1000}`);
+  if (v.threshold !== undefined) parts.push(`ngưỡng ${v.threshold}`);
+  if (v.reason) parts.push(REASON_LABEL[v.reason]);
+  return parts.join(" · ");
+}
+
 export function RepPanel({ result, exercise }: { result: AnalysisResult | null; exercise: ExerciseMeta }) {
-  const clean = result?.history.filter((r) => r.counted && r.faults.length === 0).length ?? 0;
+  const counted = result?.history.filter((r) => r.counted && r.faults.length === 0) ?? [];
+  const clean = counted.filter((r) => !hasUncertain(r)).length;
+  const unsure = counted.length - clean;
   return (
     <Card>
       <div className="flex items-end justify-between">
@@ -14,8 +34,10 @@ export function RepPanel({ result, exercise }: { result: AnalysisResult | null; 
         <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-right text-xs">
           <dt className="text-zinc-500">Chuẩn form</dt>
           <dd className="font-mono text-zinc-100 tabular-nums">{clean}</dd>
+          <dt className="text-zinc-500">Chưa chắc</dt>
+          <dd className="font-mono text-zinc-100 tabular-nums">{unsure}</dd>
           <dt className="text-zinc-500">Rep lỗi</dt>
-          <dd className="font-mono text-zinc-100 tabular-nums">{(result?.reps ?? 0) - clean}</dd>
+          <dd className="font-mono text-zinc-100 tabular-nums">{(result?.reps ?? 0) - counted.length}</dd>
           <dt className="text-zinc-500">Partial</dt>
           <dd className="font-mono text-zinc-100 tabular-nums">{result?.partialReps ?? 0}</dd>
         </dl>
@@ -67,7 +89,7 @@ export function AnglesPanel({ result }: { result: AnalysisResult | null }) {
 export function FaultPanel({ result }: { result: AnalysisResult | null }) {
   const faults = result?.liveFaults ?? [];
   return (
-    <Card title="Lỗi form (realtime)">
+    <Card title="Lỗi tại khung đang xem">
       {faults.length === 0 ? (
         <p className="flex items-center gap-2 text-sm text-zinc-500">
           <span className="h-2 w-2 rounded-full bg-lime-300" /> Không phát hiện lỗi
@@ -89,7 +111,16 @@ export function FaultPanel({ result }: { result: AnalysisResult | null }) {
   );
 }
 
-export function HistoryPanel({ result }: { result: AnalysisResult | null }) {
+export function HistoryPanel({
+  result,
+  activeRep,
+  onSelect,
+}: {
+  result: AnalysisResult | null;
+  /** Index of the rep under the playhead, highlighted in the list. */
+  activeRep?: number;
+  onSelect?: (rep: RepRecord) => void;
+}) {
   const history = result?.history ?? [];
   return (
     <Card title="Lịch sử rep">
@@ -97,49 +128,76 @@ export function HistoryPanel({ result }: { result: AnalysisResult | null }) {
         <p className="text-sm text-zinc-500">Chưa có rep nào.</p>
       ) : (
         <ul className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
-          {history.map((r) => (
-            <li key={r.index} className="flex items-start gap-3 rounded-lg bg-zinc-800/50 px-3 py-2 text-xs">
-              <span className="w-6 shrink-0 font-mono text-zinc-500 tabular-nums">#{r.index}</span>
-              <div className="flex-1">
-                <div className="flex flex-wrap gap-1">
-                  {!r.counted && <span className="rounded bg-zinc-700 px-1.5 py-0.5 text-zinc-300">Partial</span>}
-                  {r.faults.length === 0 && r.counted && <span className="rounded bg-lime-300/15 px-1.5 py-0.5 text-lime-300">✓ Chuẩn</span>}
-                  {r.faults.map((f) => (
-                    <span
-                      key={f.id}
-                      className={`rounded px-1.5 py-0.5 ${f.severity === "error" ? "bg-red-500/15 text-red-300" : "bg-amber-400/15 text-amber-300"}`}
-                    >
-                      {f.label}
-                    </span>
-                  ))}
+          {history.map((r) => {
+            const fails = r.verdicts.filter((v) => v.status === "fail");
+            const unsure = r.verdicts.filter((v) => v.status === "uncertain");
+            const skipped = r.verdicts.filter((v) => v.status === "not_applicable");
+            return (
+              <li
+                key={r.index}
+                onClick={() => onSelect?.(r)}
+                title={onSelect ? "Bấm để tua tới rep này" : undefined}
+                className={`flex items-start gap-3 rounded-lg px-3 py-2 text-xs ${onSelect ? "cursor-pointer hover:bg-zinc-800" : ""} ${
+                  r.index === activeRep ? "bg-zinc-800 ring-1 ring-lime-300/50" : "bg-zinc-800/50"
+                }`}
+              >
+                <span className="w-6 shrink-0 font-mono text-zinc-500 tabular-nums">#{r.index}</span>
+                <div className="flex-1">
+                  <div className="flex flex-wrap gap-1">
+                    {!r.counted && <span className="rounded bg-zinc-700 px-1.5 py-0.5 text-zinc-300">Partial</span>}
+                    {fails.length === 0 && unsure.length === 0 && r.counted && (
+                      <span className="rounded bg-lime-300/15 px-1.5 py-0.5 text-lime-300">✓ Chuẩn</span>
+                    )}
+                    {fails.map((v) => (
+                      <span
+                        key={v.fault.id}
+                        title={verdictTitle(v)}
+                        className={`rounded px-1.5 py-0.5 ${v.fault.severity === "error" ? "bg-red-500/15 text-red-300" : "bg-amber-400/15 text-amber-300"}`}
+                      >
+                        {v.fault.label}
+                      </span>
+                    ))}
+                    {unsure.map((v) => (
+                      <span key={v.fault.id} title={verdictTitle(v)} className="rounded border border-dashed border-zinc-600 px-1.5 py-0.5 text-zinc-400">
+                        ? {v.fault.label}
+                      </span>
+                    ))}
+                  </div>
+                  {skipped.length > 0 && (
+                    <div className="mt-1 text-[10px] text-zinc-500">
+                      Không chấm: {skipped.map((v) => `${v.fault.label} (${v.reason ? REASON_LABEL[v.reason] : "—"})`).join(", ")}
+                    </div>
+                  )}
+                  <div className="mt-1 font-mono text-[10px] text-zinc-500">
+                    {(r.durationMs / 1000).toFixed(1)}s ·{" "}
+                    {Object.entries(r.metrics)
+                      .filter(([, v]) => Number.isFinite(v))
+                      .map(([k, v]) => `${k} ${v}`)
+                      .join(" · ")}
+                  </div>
                 </div>
-                <div className="mt-1 font-mono text-[10px] text-zinc-500">
-                  {(r.durationMs / 1000).toFixed(1)}s ·{" "}
-                  {Object.entries(r.metrics)
-                    .filter(([, v]) => Number.isFinite(v))
-                    .map(([k, v]) => `${k} ${v}`)
-                    .join(" · ")}
-                </div>
-              </div>
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ul>
       )}
     </Card>
   );
 }
 
-export function DebugPanel({ result, fps, backend }: { result: AnalysisResult | null; fps: number; backend: string }) {
+export function DebugPanel({ result, info }: { result: AnalysisResult | null; info: Record<string, string | number> }) {
   return (
     <details className="group rounded-xl border border-zinc-800 bg-zinc-900/60">
       <summary className="cursor-pointer list-none px-4 py-2.5 text-[11px] font-semibold tracking-[0.14em] text-zinc-400 uppercase">
         <span className="mr-1 inline-block transition-transform group-open:rotate-90">▸</span> Debug
       </summary>
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 border-t border-zinc-800 px-4 py-3 font-mono text-[11px]">
-        <dt className="text-zinc-500">fps</dt>
-        <dd className="text-right text-zinc-200 tabular-nums">{fps.toFixed(1)}</dd>
-        <dt className="text-zinc-500">backend</dt>
-        <dd className="text-right text-zinc-200">{backend}</dd>
+        {Object.entries(info).map(([k, v]) => (
+          <div key={k} className="contents">
+            <dt className="text-zinc-500">{k}</dt>
+            <dd className="text-right text-zinc-200 tabular-nums">{String(v)}</dd>
+          </div>
+        ))}
         <dt className="text-zinc-500">tracking</dt>
         <dd className="text-right text-zinc-200">{String(result?.tracking ?? "—")}</dd>
         {Object.entries(result?.debug ?? {}).map(([k, v]) => (

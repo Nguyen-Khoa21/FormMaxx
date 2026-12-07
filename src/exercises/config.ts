@@ -12,46 +12,105 @@ export const COMMON_CONFIG = {
   historyLimit: 50,
 };
 
+export type BarPosition = "none" | "high" | "low";
+export type PullupMode = "strict" | "kipping";
+
+/**
+ * Squat thresholds. Each fault has a threshold and an uncertainty `band`:
+ * within ±band of the threshold the rep gets "uncertain" instead of pass/fail.
+ * Starting values — tune them against labelled footage (docs/technical-plan.md §8).
+ */
 export const SQUAT_CONFIG = {
-  /** Knee angle above this = standing (TOP). */
-  standAngle: 160,
+  /** Knee angle above this = standing (TOP). Kept below the lockout threshold so an unfinished stand still ends the rep. */
+  standAngle: 155,
   /** Knee angle below this starts a rep (DESCENT). */
-  descentStartAngle: 150,
+  descentStartAngle: 145,
   /** Knee angle must rise this much above its minimum to count as "coming up". */
   reboundDeg: 8,
-  /** Knee angle at/below this = deep enough (≈ thighs parallel). */
-  depthAngle: 100,
   /** If min knee angle never goes below this, it's a partial rep (not counted). */
   partialMaxAngle: 130,
-  /** Hip-crease-below-knee tolerance in image space (fraction of image height). */
-  hipBelowKneeTolerance: 0.01,
-  /** Torso angle from vertical above which we warn about leaning forward. */
-  maxTorsoLean: 45,
-  /** Front view: knee-to-knee / ankle-to-ankle width below this = knees caving in. */
-  valgusRatio: 0.8,
-  /** Shoulder width / torso length above this = facing camera (front view). */
+
+  /**
+   * Depth, side view (decisive): hip joint centre below knee joint centre,
+   * measured as (hip.y − knee.y) / thigh length in the image. ≥ 0 = deep enough
+   * (≈ IPF "hip crease below top of knee").
+   */
+  depthHipBelowKnee: 0,
+  depthHipBelowKneeBand: 0.03,
+  /**
+   * Depth, other views (fallback): knee FLEXION in degrees (0 = straight).
+   * "Thighs parallel" spans roughly 90–110° of flexion, so that whole range is the band.
+   */
+  depthKneeFlexion: 100,
+  depthKneeFlexionBand: 10,
+
+  /** Lockout between reps: knee / hip flexion left at the top (degrees). */
+  lockoutKneeFlexion: 15,
+  lockoutHipFlexion: 20,
+  lockoutBand: 5,
+  /** How long the user must stay at the top before the lockout of the last rep is judged. */
+  lockoutHoldMs: 600,
+
+  /** Torso leaning further forward than the shin (FMS: torso parallel to tibia or more upright). */
+  maxTorsoMinusShin: 15,
+  torsoBand: 5,
+  /** Extra allowance for each bar position (low-bar squats lean more by design). */
+  torsoAllowance: { none: 0, high: 0, low: 10 } as Record<BarPosition, number>,
+  barPosition: "none" as BarPosition,
+
+  /** Front view: 2D frontal plane projection angle increase vs standing, in degrees. Screening flag only. */
+  valgusFppaIncrease: 10,
+  valgusBand: 3,
+  /** FPPA is read while the knee is in this inner-angle window (ill-defined when the thigh points at the camera). */
+  valgusKneeWindow: [90, 135] as [number, number],
+  /** Front view: still used to pick the front/side label. */
   frontViewRatio: 0.45,
+
   /** Heel rise relative to standing baseline (in shin lengths) that counts as lifting. */
   heelLiftDelta: 0.06,
+  heelLiftBand: 0.02,
+  /** If heel/toe are visible in less than this fraction of rep frames, heel lift is "uncertain". */
+  minVisibleFraction: 0.6,
+
   /** Front view: L/R knee angle difference at the bottom that counts as uneven. */
   asymmetryDeg: 15,
+  asymmetryBand: 5,
 };
 
 export const PULLUP_CONFIG = {
+  /** strict = USMC-style (no kip, no swing); kipping = CrossFit-style (kip/swing allowed). */
+  mode: "strict" as PullupMode,
   /** Elbow angle above this = dead hang. */
   hangAngle: 155,
   /** Elbow angle below this starts the pull. */
   pullStartAngle: 140,
   /** Elbow angle change used to detect direction reversal. */
   reboundDeg: 10,
-  /** Head point must be this far above the wrists (fraction of image height) to count as "over the bar". */
+
+  /** Chin height above the bar line (fraction of image height) needed at the top. */
   chinOverBarMargin: 0.0,
-  /** Hip horizontal travel during a rep, in shoulder widths, above which = swinging. */
+  chinBand: 0.015,
+  /** The bar is guessed from the wrists: shrink confidence towards 0.5 by this factor. */
+  barFromWristsConfidence: 0.8,
+
+  /** Lockout at the bottom: elbow FLEXION left (degrees, 0 = straight). */
+  lockoutElbowFlexion: 25,
+  lockoutBand: 5,
+  lockoutHoldMs: 600,
+  /** Wrists are often hidden by the bar: below this mean visibility the lockout is "uncertain". */
+  lockoutMinWristVisibility: 0.7,
+
+  /** Hip horizontal travel during a rep, in torso lengths, above which = swinging. Side view. */
   maxHipSwing: 0.5,
-  /** Hip angle (shoulder–hip–knee) below this = knees driven up (kipping). */
+  swingBand: 0.1,
+  /** Hip angle (shoulder–hip–knee) below this = knees driven up (kipping). Side view. */
   minHipAngle: 140,
-  /** L/R elbow angle difference that counts as uneven pulling. */
+  kipBand: 8,
+  /** L/R elbow angle difference that counts as uneven pulling. Front/back view. */
   asymmetryDeg: 20,
+  asymmetryBand: 5,
+  /** Shoulder width / torso length above this = front/back view. */
+  frontViewRatio: 0.45,
 };
 
 export type SquatConfig = typeof SQUAT_CONFIG;

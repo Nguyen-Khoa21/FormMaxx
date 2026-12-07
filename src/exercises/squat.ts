@@ -1,9 +1,32 @@
-import { angleFromVertical, imageDistance, imageDx, jointAngle, midpoint } from "../geometry/angles";
+import { angleFromVertical, imageDistance, imageDx, jointAngle, midpoint, signedFppa } from "../geometry/angles";
 import { LM, SIDE, type Side } from "../pose/landmarks";
 import type { PoseFrame } from "../pose/types";
-import { allVisible, fault, FaultTracker, meanVisibility, pushHistory, round } from "./common";
+import {
+  allVisible,
+  failsOf,
+  fault,
+  FaultTracker,
+  judge,
+  meanVisibility,
+  notApplicable,
+  pushHistory,
+  round,
+  SustainedMax,
+  uncertain,
+  ViewTracker,
+  worstVerdict,
+} from "./common";
 import { COMMON_CONFIG, SQUAT_CONFIG, type CommonConfig, type SquatConfig } from "./config";
-import type { ActiveFault, AnalysisResult, AngleReading, ExerciseAnalyzer, FaultDef, RepRecord } from "./types";
+import type {
+  ActiveFault,
+  AnalysisResult,
+  AngleReading,
+  CameraView,
+  ExerciseAnalyzer,
+  FaultDef,
+  FaultVerdict,
+  RepRecord,
+} from "./types";
 
 export type SquatPhase = "SETUP" | "TOP" | "DESCENT" | "BOTTOM" | "ASCENT";
 
@@ -11,20 +34,26 @@ export const SQUAT_FAULTS = {
   shallow: {
     id: "squat.shallow",
     label: "Chưa đủ sâu",
-    cue: "Hạ hông thấp hơn, tới khi đùi song song sàn",
+    cue: "Hạ hông thấp hơn, tới khi nếp hông xuống dưới đỉnh gối",
     severity: "error",
+  },
+  noLockout: {
+    id: "squat.no_lockout",
+    label: "Chưa đứng thẳng hẳn",
+    cue: "Duỗi hết gối và hông ở đỉnh trước khi xuống rep tiếp",
+    severity: "warn",
   },
   torsoLean: {
     id: "squat.torso_lean",
-    label: "Gập người quá nhiều",
-    cue: "Giữ ngực mở, lưng thẳng hơn",
+    label: "Thân đổ hơn cẳng chân",
+    cue: "Giữ ngực mở, thân song song với cẳng chân",
     severity: "warn",
   },
   valgus: {
     id: "squat.knee_valgus",
-    label: "Gối chụm vào",
+    label: "Có dấu hiệu gối chụm",
     cue: "Đẩy gối ra ngoài theo hướng mũi chân",
-    severity: "error",
+    severity: "warn",
   },
   heelLift: {
     id: "squat.heel_lift",
@@ -44,30 +73,74 @@ const FLASH_MS = 1500;
 
 const legIdx = (s: Side) => [SIDE[s].hip, SIDE[s].knee, SIDE[s].ankle];
 
+/** Per-rep measurements, reset when a new rep starts. */
+class RepStats {
+  minKnee = Infinity;
+  maxKneeInAscent = 0;
+  reachedDepth = false;
+  /** Side view: (hip.y − knee.y) / thigh length; ≥ 0 = hip below knee. */
+  hipBelowKnee: SustainedMax;
+  kneeFlexion: SustainedMax;
+  torsoMinusShin: SustainedMax;
+  heelRise: SustainedMax;
+  heelFrames = 0;
+  heelVisibleFrames = 0;
+  valgusFppa: SustainedMax;
+  kneeDiff: SustainedMax;
+
+  constructor(
+    readonly start: number,
+    n: number,
+  ) {
+    this.hipBelowKnee = new SustainedMax(n);
+    this.kneeFlexion = new SustainedMax(n);
+    this.torsoMinusShin = new SustainedMax(n);
+    this.heelRise = new SustainedMax(n);
+    this.valgusFppa = new SustainedMax(n);
+    this.kneeDiff = new SustainedMax(n);
+  }
+}
+
+/** After a rep ends, watch the top position until the next rep (or a short hold) to judge lockout. */
+interface PendingLockout {
+  repIndex: number;
+  since: number;
+  knee: SustainedMax;
+  hip: SustainedMax;
+  view: CameraView;
+}
+
 export class SquatAnalyzer implements ExerciseAnalyzer {
   readonly id = "squat" as const;
   private cfg: SquatConfig;
   private common: CommonConfig;
   private tracker: FaultTracker;
+  private viewTracker: ViewTracker;
 
   private phase: SquatPhase = "SETUP";
   private reps = 0;
   private partialReps = 0;
   private history: RepRecord[] = [];
+  private rep: RepStats;
+  private pending: PendingLockout | null = null;
 
-  // per-rep state
-  private repStart = 0;
-  private minKnee = Infinity;
-  private maxKneeInAscent = 0;
-  private reachedDepth = false;
-  private maxLean = 0;
+  // standing baselines, learned at the top
   private heelBaseline: number | null = null;
+  private fppaBaseline: Record<Side, number | null> = { left: null, right: null };
+
   private flash: { faults: ActiveFault[]; until: number } | null = null;
 
   constructor(cfg: Partial<SquatConfig> = {}, common: Partial<CommonConfig> = {}) {
     this.cfg = { ...SQUAT_CONFIG, ...cfg };
     this.common = { ...COMMON_CONFIG, ...common };
     this.tracker = new FaultTracker(this.common.faultMinFrames);
+    this.viewTracker = new ViewTracker(this.cfg.frontViewRatio);
+    this.rep = this.newRep(0);
+  }
+
+  finish(): RepRecord[] {
+    this.resolveLockout();
+    return this.history;
   }
 
   reset(): void {
@@ -76,17 +149,16 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     this.partialReps = 0;
     this.history = [];
     this.heelBaseline = null;
+    this.fppaBaseline = { left: null, right: null };
     this.flash = null;
-    this.resetRep(0);
+    this.pending = null;
+    this.rep = this.newRep(0);
     this.tracker.reset();
+    this.viewTracker.reset();
   }
 
-  private resetRep(t: number) {
-    this.repStart = t;
-    this.minKnee = Infinity;
-    this.maxKneeInAscent = 0;
-    this.reachedDepth = false;
-    this.maxLean = 0;
+  private newRep(t: number) {
+    return new RepStats(t, this.common.faultMinFrames);
   }
 
   private snapshot(partial: Partial<AnalysisResult>): AnalysisResult {
@@ -124,10 +196,12 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     }
 
     // ---- measurements -------------------------------------------------------
+    const view = this.viewTracker.update(frame);
     const kneeOf = (s: Side) => jointAngle(w[SIDE[s].hip], w[SIDE[s].knee], w[SIDE[s].ankle]);
     const kneeL = leftOk ? kneeOf("left") : NaN;
     const kneeR = rightOk ? kneeOf("right") : NaN;
     const knee = leftOk && rightOk ? (kneeL + kneeR) / 2 : leftOk ? kneeL : kneeR;
+    const kneeFlexion = 180 - knee;
 
     const primary: Side =
       leftOk && rightOk
@@ -142,22 +216,35 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     const shoulderMidW = midpoint(w[LM.LEFT_SHOULDER], w[LM.RIGHT_SHOULDER]);
     const hipMidW = midpoint(w[LM.LEFT_HIP], w[LM.RIGHT_HIP]);
     const torsoLean = angleFromVertical(hipMidW, shoulderMidW);
+    const shinLean = angleFromVertical(w[P.ankle], w[P.knee]);
+    const torsoMinusShin = torsoLean - shinLean;
     const hipAngle = jointAngle(w[P.shoulder], w[P.hip], w[P.knee]);
 
-    const shoulderMidI = midpoint(im[LM.LEFT_SHOULDER], im[LM.RIGHT_SHOULDER]);
-    const hipMidI = midpoint(im[LM.LEFT_HIP], im[LM.RIGHT_HIP]);
-    const torsoLenI = imageDistance(shoulderMidI, hipMidI, aspect);
-    const viewRatio = torsoLenI > 0 ? imageDx(im[LM.LEFT_SHOULDER], im[LM.RIGHT_SHOULDER], aspect) / torsoLenI : 0;
-    const view: "front" | "side" = viewRatio > this.cfg.frontViewRatio ? "front" : "side";
-
-    const hipBelowKnee = im[P.hip].y >= im[P.knee].y - this.cfg.hipBelowKneeTolerance;
+    // Side view depth: hip joint centre vs knee joint centre, in thigh lengths (y points down).
+    const thighI = imageDistance(im[P.hip], im[P.knee], aspect);
+    const hipBelowKnee = thighI > 0 ? (im[P.hip].y - im[P.knee].y) / thighI : NaN;
 
     // Heel rise in shin lengths: positive = heel higher than toes.
+    const heelVisible = allVisible(im, [P.heel, P.foot], minVis);
     const heelRise = (() => {
-      if (!allVisible(im, [P.heel, P.foot], minVis)) return NaN;
+      if (!heelVisible) return NaN;
       const shin = imageDistance(im[P.knee], im[P.ankle], aspect);
       return shin > 0 ? (im[P.foot].y - im[P.heel].y) / shin : NaN;
     })();
+
+    // Front view: per-leg FPPA (2D), relative to the standing baseline.
+    const midX = (im[LM.LEFT_HIP].x + im[LM.RIGHT_HIP].x) / 2;
+    const fppaOf = (s: Side) =>
+      (s === "left" ? leftOk : rightOk) ? signedFppa(im[SIDE[s].hip], im[SIDE[s].knee], im[SIDE[s].ankle], midX, aspect) : NaN;
+    const fppa = { left: fppaOf("left"), right: fppaOf("right") };
+    const fppaIncrease = Math.max(
+      ...(["left", "right"] as const).map((s) => {
+        const base = this.fppaBaseline[s];
+        return base === null || !Number.isFinite(fppa[s]) ? -Infinity : fppa[s] - base;
+      }),
+    );
+    const [winLo, winHi] = this.cfg.valgusKneeWindow;
+    const inValgusWindow = knee >= winLo && knee <= winHi;
 
     const kneeWidthRatio =
       leftOk && rightOk
@@ -167,72 +254,106 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
 
     // ---- state machine -------------------------------------------------------
     let finished: RepRecord | null = null;
+    let lockoutResolved: FaultVerdict | null = null;
     switch (this.phase) {
       case "SETUP":
         if (knee >= this.cfg.standAngle) this.phase = "TOP";
         break;
       case "TOP":
         if (knee < this.cfg.descentStartAngle) {
-          this.resetRep(t);
-          this.tracker.takeRepFaults();
+          lockoutResolved = this.resolveLockout();
+          this.rep = this.newRep(t);
           this.phase = "DESCENT";
         }
         break;
       case "DESCENT":
       case "BOTTOM":
-        if (knee > this.minKnee + this.cfg.reboundDeg) {
+        if (knee > this.rep.minKnee + this.cfg.reboundDeg) {
           this.phase = "ASCENT";
-          this.maxKneeInAscent = knee;
+          this.rep.maxKneeInAscent = knee;
         }
         break;
       case "ASCENT":
-        this.maxKneeInAscent = Math.max(this.maxKneeInAscent, knee);
+        this.rep.maxKneeInAscent = Math.max(this.rep.maxKneeInAscent, knee);
         if (knee >= this.cfg.standAngle) {
-          finished = this.finishRep(t);
+          finished = this.finishRep(t, view);
+          this.pending = {
+            repIndex: finished.index,
+            since: t,
+            knee: new SustainedMax(this.common.faultMinFrames),
+            hip: new SustainedMax(this.common.faultMinFrames),
+            view,
+          };
           this.phase = "TOP";
-        } else if (knee < this.maxKneeInAscent - this.cfg.reboundDeg) {
+        } else if (knee < this.rep.maxKneeInAscent - this.cfg.reboundDeg) {
           this.phase = "DESCENT"; // went back down without standing up — same rep
         }
         break;
     }
 
     const inRep = this.phase === "DESCENT" || this.phase === "BOTTOM" || this.phase === "ASCENT";
+    const r = this.rep;
     if (inRep) {
-      this.minKnee = Math.min(this.minKnee, knee);
-      this.maxLean = Math.max(this.maxLean, torsoLean);
-      if (knee <= this.cfg.depthAngle || (view === "side" && hipBelowKnee)) this.reachedDepth = true;
-      if (this.phase !== "ASCENT") this.phase = this.reachedDepth ? "BOTTOM" : "DESCENT";
+      r.minKnee = Math.min(r.minKnee, knee);
+      r.kneeFlexion.push(kneeFlexion);
+      r.torsoMinusShin.push(torsoMinusShin);
+      if (view === "side") r.hipBelowKnee.push(hipBelowKnee);
+      r.heelFrames++;
+      if (heelVisible) r.heelVisibleFrames++;
+      if (this.heelBaseline !== null) r.heelRise.push(heelRise - this.heelBaseline);
+      r.valgusFppa.push(inValgusWindow ? fppaIncrease : NaN);
+      r.kneeDiff.push(leftOk && rightOk && knee < 130 ? Math.abs(kneeL - kneeR) : NaN);
+
+      const deepNow =
+        view === "side" && Number.isFinite(hipBelowKnee)
+          ? hipBelowKnee >= this.cfg.depthHipBelowKnee
+          : kneeFlexion >= this.cfg.depthKneeFlexion;
+      if (deepNow) r.reachedDepth = true;
+      if (this.phase !== "ASCENT") this.phase = r.reachedDepth ? "BOTTOM" : "DESCENT";
     }
 
-    // Learn how the foot looks while standing so heel lift is relative to it.
-    if (this.phase === "TOP" && Number.isFinite(heelRise)) {
-      this.heelBaseline = this.heelBaseline === null ? heelRise : this.heelBaseline * 0.9 + heelRise * 0.1;
+    // Standing: learn baselines and watch the lockout of the rep that just ended.
+    if (this.phase === "TOP") {
+      if (Number.isFinite(heelRise)) {
+        this.heelBaseline = this.heelBaseline === null ? heelRise : this.heelBaseline * 0.9 + heelRise * 0.1;
+      }
+      for (const s of ["left", "right"] as const) {
+        const base = this.fppaBaseline[s];
+        if (Number.isFinite(fppa[s])) this.fppaBaseline[s] = base === null ? fppa[s] : base * 0.9 + fppa[s] * 0.1;
+      }
+      if (this.pending) {
+        this.pending.knee.push(knee);
+        this.pending.hip.push(hipAngle);
+        if (t - this.pending.since >= this.cfg.lockoutHoldMs) lockoutResolved = this.resolveLockout();
+      }
     }
 
-    // ---- faults --------------------------------------------------------------
+    // ---- live faults (only clear-cut ones, beyond the uncertainty band) ------
+    const c = this.cfg;
     const detected: ActiveFault[] = [];
     if (inRep) {
-      if (torsoLean > this.cfg.maxTorsoLean) {
-        detected.push(fault(SQUAT_FAULTS.torsoLean, [P.shoulder, P.hip]));
+      if (view === "side" && torsoMinusShin > c.maxTorsoMinusShin + c.torsoAllowance[c.barPosition] + c.torsoBand) {
+        detected.push(fault(SQUAT_FAULTS.torsoLean, [P.shoulder, P.hip, P.knee, P.ankle]));
       }
-      if (view === "front" && knee < 140 && kneeWidthRatio < this.cfg.valgusRatio) {
+      if (view === "front" && inValgusWindow && fppaIncrease > c.valgusFppaIncrease + c.valgusBand) {
         detected.push(fault(SQUAT_FAULTS.valgus, [LM.LEFT_KNEE, LM.RIGHT_KNEE]));
       }
-      if (this.heelBaseline !== null && heelRise - this.heelBaseline > this.cfg.heelLiftDelta) {
+      if (view === "side" && this.heelBaseline !== null && heelRise - this.heelBaseline > c.heelLiftDelta + c.heelLiftBand) {
         detected.push(fault(SQUAT_FAULTS.heelLift, [P.heel, P.foot]));
       }
-      if (view === "front" && leftOk && rightOk && knee < 130 && Math.abs(kneeL - kneeR) > this.cfg.asymmetryDeg) {
+      if (view === "front" && leftOk && rightOk && knee < 130 && Math.abs(kneeL - kneeR) > c.asymmetryDeg + c.asymmetryBand) {
         detected.push(fault(SQUAT_FAULTS.asymmetry, [LM.LEFT_KNEE, LM.RIGHT_KNEE]));
       }
-      if (this.phase === "ASCENT" && !this.reachedDepth) {
+      if (this.phase === "ASCENT" && this.depthVerdict(view).status === "fail") {
         detected.push(fault(SQUAT_FAULTS.shallow, [P.hip, P.knee]));
       }
     }
     const live = this.tracker.frame(detected);
 
-    if (finished) {
-      this.flash = { faults: finished.faults.map((f) => fault(f, [P.hip, P.knee])), until: t + FLASH_MS };
-    }
+    const flashNow: ActiveFault[] = [];
+    if (finished) flashNow.push(...finished.faults.map((f) => fault(f, [P.hip, P.knee])));
+    if (lockoutResolved?.status === "fail") flashNow.push(fault(lockoutResolved.fault, [P.hip, P.knee]));
+    if (flashNow.length) this.flash = { faults: flashNow, until: t + FLASH_MS };
     const flashing = this.flash && t <= this.flash.until ? this.flash.faults : [];
     const liveFaults = [...live, ...flashing.filter((f) => !live.some((l) => l.id === f.id))];
 
@@ -242,6 +363,7 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     if (rightOk) angles.push({ key: "kneeR", label: "Gối phải", value: kneeR, joint: LM.RIGHT_KNEE });
     angles.push({ key: "hip", label: "Hông", value: hipAngle, joint: P.hip });
     angles.push({ key: "torso", label: "Thân nghiêng", value: torsoLean, joint: P.shoulder });
+    if (view === "side") angles.push({ key: "torsoVsShin", label: "Thân − cẳng chân", value: torsoMinusShin, joint: P.hip });
 
     return this.snapshot({
       angles,
@@ -249,33 +371,107 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
       view,
       debug: {
         knee: round(knee),
-        minKnee: round(this.minKnee),
-        reachedDepth: this.reachedDepth,
-        hipBelowKnee,
+        minKnee: round(r.minKnee),
+        reachedDepth: r.reachedDepth,
+        hipBelowKnee: round(hipBelowKnee, 3),
         torsoLean: round(torsoLean),
-        viewRatio: round(viewRatio, 2),
+        shinLean: round(shinLean),
+        torsoMinusShin: round(torsoMinusShin),
+        viewRatio: round(this.viewTracker.ratio, 2),
+        fppaL: round(fppa.left),
+        fppaR: round(fppa.right),
+        fppaIncrease: Number.isFinite(fppaIncrease) ? round(fppaIncrease) : "—",
         kneeWidthRatio: round(kneeWidthRatio, 2),
         heelRise: round(heelRise, 3),
         heelBaseline: this.heelBaseline === null ? "—" : round(this.heelBaseline, 3),
+        lockoutPending: this.pending !== null,
         primarySide: primary,
       },
     });
   }
 
-  private finishRep(t: number): RepRecord {
-    const counted = this.minKnee <= this.cfg.partialMaxAngle;
-    if (!this.reachedDepth) this.tracker.addRepFault(SQUAT_FAULTS.shallow);
-    const faults = this.tracker.takeRepFaults();
+  /** Depth: hip-vs-knee decides in side view; knee flexion is the fallback elsewhere. */
+  private depthVerdict(view: CameraView): FaultVerdict {
+    const r = this.rep;
+    const c = this.cfg;
+    if (view === "side" && Number.isFinite(r.hipBelowKnee.value)) {
+      return judge(SQUAT_FAULTS.shallow, r.hipBelowKnee.value, c.depthHipBelowKnee, c.depthHipBelowKneeBand, false);
+    }
+    return judge(SQUAT_FAULTS.shallow, r.kneeFlexion.value, c.depthKneeFlexion, c.depthKneeFlexionBand, false);
+  }
+
+  private repVerdicts(view: CameraView): FaultVerdict[] {
+    const r = this.rep;
+    const c = this.cfg;
+    const F = SQUAT_FAULTS;
+    const side = view === "side";
+    const front = view === "front";
+
+    const heel = !side
+      ? notApplicable(F.heelLift, "wrong_view")
+      : r.heelFrames === 0 || r.heelVisibleFrames / r.heelFrames < c.minVisibleFraction
+        ? uncertain(F.heelLift, "occluded")
+        : judge(F.heelLift, r.heelRise.value, c.heelLiftDelta, c.heelLiftBand, true);
+
+    return [
+      this.depthVerdict(view),
+      side
+        ? judge(F.torsoLean, r.torsoMinusShin.value, c.maxTorsoMinusShin + c.torsoAllowance[c.barPosition], c.torsoBand, true)
+        : notApplicable(F.torsoLean, "wrong_view"),
+      heel,
+      front ? judge(F.valgus, r.valgusFppa.value, c.valgusFppaIncrease, c.valgusBand, true) : notApplicable(F.valgus, "wrong_view"),
+      front ? judge(F.asymmetry, r.kneeDiff.value, c.asymmetryDeg, c.asymmetryBand, true) : notApplicable(F.asymmetry, "wrong_view"),
+    ];
+  }
+
+  private finishRep(t: number, view: CameraView): RepRecord {
+    const counted = this.rep.minKnee <= this.cfg.partialMaxAngle;
+    const verdicts = this.repVerdicts(view);
     if (counted) this.reps++;
     else this.partialReps++;
+    const r = this.rep;
     const rec: RepRecord = {
       index: this.reps + this.partialReps,
       counted,
-      durationMs: t - this.repStart,
-      faults,
-      metrics: { minKnee: round(this.minKnee), maxTorsoLean: round(this.maxLean) },
+      startMs: r.start,
+      durationMs: t - r.start,
+      faults: failsOf(verdicts),
+      verdicts,
+      metrics: {
+        minKnee: round(r.minKnee),
+        maxKneeFlexion: round(r.kneeFlexion.value),
+        hipBelowKnee: round(r.hipBelowKnee.value, 3),
+        maxTorsoMinusShin: round(r.torsoMinusShin.value),
+        valgusFppa: round(r.valgusFppa.value),
+      },
     };
     this.history = pushHistory(this.history, rec, this.common.historyLimit);
     return rec;
+  }
+
+  /** Judge how fully the user stood up after the last rep and attach it to that rep. */
+  private resolveLockout(): FaultVerdict | null {
+    const p = this.pending;
+    this.pending = null;
+    if (!p) return null;
+    const c = this.cfg;
+    let v: FaultVerdict;
+    if (p.view === "front") {
+      // Knee/hip extension mostly happens along the camera axis from the front.
+      v = notApplicable(SQUAT_FAULTS.noLockout, "wrong_view");
+    } else if (!Number.isFinite(p.knee.value) || !Number.isFinite(p.hip.value)) {
+      v = uncertain(SQUAT_FAULTS.noLockout, "low_quality");
+    } else {
+      v = worstVerdict(
+        judge(SQUAT_FAULTS.noLockout, 180 - p.knee.value, c.lockoutKneeFlexion, c.lockoutBand, true),
+        judge(SQUAT_FAULTS.noLockout, 180 - p.hip.value, c.lockoutHipFlexion, c.lockoutBand, true),
+      );
+    }
+    this.history = this.history.map((rec) => {
+      if (rec.index !== p.repIndex) return rec;
+      const verdicts = [...rec.verdicts, v];
+      return { ...rec, verdicts, faults: failsOf(verdicts) };
+    });
+    return v;
   }
 }

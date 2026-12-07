@@ -18,7 +18,6 @@ export function drawPose(
   video: HTMLVideoElement,
   frame: PoseFrame | null,
   result: AnalysisResult,
-  mirrored: boolean,
 ) {
   const W = video.videoWidth;
   const H = video.videoHeight;
@@ -33,7 +32,7 @@ export function drawPose(
   if (!frame) return;
 
   const pts = frame.image;
-  const px = (i: number) => (mirrored ? 1 - pts[i].x : pts[i].x) * W;
+  const px = (i: number) => pts[i].x * W;
   const py = (i: number) => pts[i].y * H;
   const seen = (i: number) => pts[i].visibility >= MIN_VIS;
   const unit = Math.max(2, Math.min(W, H) / 220);

@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { path, squatFrame, type SquatPose } from "../test/synth";
+import { path, shinLeanFor, squatFrame, type SquatPose } from "../test/synth";
+import type { SquatConfig } from "./config";
 import { SQUAT_FAULTS, SquatAnalyzer } from "./squat";
-import type { AnalysisResult } from "./types";
+import type { AnalysisResult, VerdictStatus } from "./types";
 
-function run(knees: number[], extra: Omit<SquatPose, "knee"> | ((knee: number) => Omit<SquatPose, "knee">) = {}) {
-  const a = new SquatAnalyzer();
+type Extra = Omit<SquatPose, "knee"> | ((knee: number) => Omit<SquatPose, "knee">);
+
+function run(knees: number[], extra: Extra = {}, cfg: Partial<SquatConfig> = {}) {
+  const a = new SquatAnalyzer(cfg);
   let last: AnalysisResult | null = null;
   const phases = new Set<string>();
   knees.forEach((knee, i) => {
@@ -15,28 +18,59 @@ function run(knees: number[], extra: Omit<SquatPose, "knee"> | ((knee: number) =
   return { result: last! as AnalysisResult, phases };
 }
 
-const faultIds = (r: AnalysisResult) => r.history[0]?.faults.map((f) => f.id) ?? [];
+const faultIds = (r: AnalysisResult, rep = 0) => r.history[rep]?.faults.map((f) => f.id) ?? [];
+const status = (r: AnalysisResult, id: string, rep = 0): VerdictStatus | undefined =>
+  r.history[rep]?.verdicts.find((v) => v.fault.id === id)?.status;
+/** Stand still at the top for a while (long enough to judge lockout). */
+const hold = (n = 30) => Array<number>(n).fill(175);
 
 describe("SquatAnalyzer", () => {
-  it("counts a clean deep squat with no faults", () => {
-    const { result, phases } = run(path([175, 85, 175]));
+  it("counts a clean deep squat (hip below knee) with no faults", () => {
+    const { result, phases } = run(path([175, 40, 175]));
     expect(result.reps).toBe(1);
     expect(result.partialReps).toBe(0);
+    expect(result.view).toBe("side");
     expect(faultIds(result)).toEqual([]);
+    expect(status(result, SQUAT_FAULTS.shallow.id)).toBe("pass");
+    expect(status(result, SQUAT_FAULTS.torsoLean.id)).toBe("pass");
+    expect(status(result, SQUAT_FAULTS.heelLift.id)).toBe("pass");
     expect([...phases]).toEqual(expect.arrayContaining(["TOP", "DESCENT", "BOTTOM", "ASCENT"]));
-    expect(result.history[0].metrics.minKnee).toBeCloseTo(85, 0);
+    expect(result.history[0].metrics.minKnee).toBeCloseTo(40, 0);
   });
 
   it("counts multiple reps", () => {
-    const { result } = run(path([175, 85, 175, 90, 175, 80, 175]));
+    const { result } = run(path([175, 40, 175, 45, 175, 35, 175]));
     expect(result.reps).toBe(3);
     expect(result.history).toHaveLength(3);
   });
 
-  it("flags a shallow rep but still counts it", () => {
+  it("side view: hip above knee is shallow even at ~100° knee flexion", () => {
+    // Old rule (knee ≤ 100° inner angle) would have passed this rep.
+    const { result } = run(path([175, 80, 175]));
+    expect(result.reps).toBe(1);
+    expect(faultIds(result)).toContain(SQUAT_FAULTS.shallow.id);
+  });
+
+  it("flags a clearly shallow rep but still counts it", () => {
     const { result } = run(path([175, 115, 175]));
     expect(result.reps).toBe(1);
     expect(faultIds(result)).toContain(SQUAT_FAULTS.shallow.id);
+  });
+
+  it("hip right at knee height is uncertain, not a fault", () => {
+    const { result } = run(path([175, 50, 175], 2));
+    expect(status(result, SQUAT_FAULTS.shallow.id)).toBe("uncertain");
+    expect(faultIds(result)).not.toContain(SQUAT_FAULTS.shallow.id);
+  });
+
+  it("front view falls back to knee flexion with a wide uncertainty band", () => {
+    const deep = run(path([175, 40, 175]), { view: "front" }).result;
+    expect(deep.view).toBe("front");
+    expect(status(deep, SQUAT_FAULTS.shallow.id)).toBe("pass");
+    const parallelish = run(path([175, 80, 175]), { view: "front" }).result; // 100° flexion
+    expect(status(parallelish, SQUAT_FAULTS.shallow.id)).toBe("uncertain");
+    const shallow = run(path([175, 115, 175]), { view: "front" }).result; // 65° flexion
+    expect(status(shallow, SQUAT_FAULTS.shallow.id)).toBe("fail");
   });
 
   it("does not count a quarter squat (partial rep)", () => {
@@ -53,30 +87,80 @@ describe("SquatAnalyzer", () => {
   });
 
   it("a bounce at the bottom stays one rep", () => {
-    const { result } = run(path([175, 85, 110, 85, 175]));
+    const { result } = run(path([175, 40, 70, 40, 175]));
     expect(result.reps).toBe(1);
   });
 
-  it("flags excessive torso lean", () => {
-    const { result } = run(path([175, 85, 175]), (knee) => ({ lean: knee < 140 ? 60 : 10 }));
+  it("flags the torso leaning further forward than the shin", () => {
+    const { result } = run(path([175, 40, 175]), (knee) => ({ lean: shinLeanFor(knee) + (knee < 140 ? 25 : 0) }));
     expect(faultIds(result)).toContain(SQUAT_FAULTS.torsoLean.id);
   });
 
-  it("detects front view and flags knee valgus", () => {
-    const { result } = run(path([175, 85, 175]), (knee) => ({ view: "front", valgus: knee < 130 ? 0.1 : 0 }));
+  it("a forward torso that stays parallel to the shin is fine", () => {
+    // ~40° of absolute lean at the bottom — the old 45° absolute rule was close to firing.
+    const { result } = run(path([175, 40, 175]), (knee) => ({ lean: shinLeanFor(knee) + 3 }));
+    expect(status(result, SQUAT_FAULTS.torsoLean.id)).toBe("pass");
+  });
+
+  it("low-bar allows more forward lean than high-bar", () => {
+    const lean = (knee: number) => ({ lean: shinLeanFor(knee) + (knee < 140 ? 22 : 0) });
+    const high = run(path([175, 40, 175]), lean, { barPosition: "high" }).result;
+    const low = run(path([175, 40, 175]), lean, { barPosition: "low" }).result;
+    expect(status(high, SQUAT_FAULTS.torsoLean.id)).toBe("fail");
+    expect(status(low, SQUAT_FAULTS.torsoLean.id)).not.toBe("fail");
+  });
+
+  it("front view: flags a knee-caving screening sign (FPPA), never in side view", () => {
+    const caving = (knee: number) => ({ view: "front" as const, valgus: knee < 130 ? 0.1 : 0 });
+    const { result } = run(path([175, 40, 175]), caving);
     expect(result.view).toBe("front");
     expect(faultIds(result)).toContain(SQUAT_FAULTS.valgus.id);
+    expect(result.history[0].faults.find((f) => f.id === SQUAT_FAULTS.valgus.id)?.severity).toBe("warn");
+
+    const side = run(path([175, 40, 175])).result;
+    expect(status(side, SQUAT_FAULTS.valgus.id)).toBe("not_applicable");
   });
 
   it("does not flag valgus when knees track over the feet", () => {
-    const { result } = run(path([175, 85, 175]), { view: "front" });
-    expect(faultIds(result)).not.toContain(SQUAT_FAULTS.valgus.id);
+    const { result } = run(path([175, 40, 175]), { view: "front" });
+    expect(status(result, SQUAT_FAULTS.valgus.id)).toBe("pass");
+  });
+
+  it("front view: torso lean and heel lift are not judged", () => {
+    const { result } = run(path([175, 40, 175]), { view: "front" });
+    expect(status(result, SQUAT_FAULTS.torsoLean.id)).toBe("not_applicable");
+    expect(status(result, SQUAT_FAULTS.heelLift.id)).toBe("not_applicable");
   });
 
   it("flags heels lifting", () => {
-    const knees = [175, 175, 175, 175, ...path([175, 85, 175])];
+    const knees = [...hold(4), ...path([175, 40, 175])];
     const { result } = run(knees, (knee) => ({ heelLift: knee < 120 ? 0.06 : 0 }));
     expect(faultIds(result)).toContain(SQUAT_FAULTS.heelLift.id);
+  });
+
+  it("flags not standing up fully between reps (lockout)", () => {
+    const { result } = run(path([175, 40, 157, 40, 175]));
+    expect(result.reps).toBe(2);
+    // history[1] = first rep: it only came back up to 157°.
+    expect(faultIds(result, 1)).toContain(SQUAT_FAULTS.noLockout.id);
+  });
+
+  it("judges lockout after holding the top position", () => {
+    const { result } = run([...path([175, 40, 175]), ...hold()]);
+    expect(status(result, SQUAT_FAULTS.noLockout.id)).toBe("pass");
+  });
+
+  it("lockout is not judged until the user stays at the top", () => {
+    const { result } = run(path([175, 40, 175]));
+    expect(status(result, SQUAT_FAULTS.noLockout.id)).toBeUndefined();
+  });
+
+  it("every verdict carries a confidence between 0 and 1", () => {
+    const { result } = run([...path([175, 40, 175]), ...hold()]);
+    for (const v of result.history[0].verdicts) {
+      expect(v.confidence).toBeGreaterThanOrEqual(0);
+      expect(v.confidence).toBeLessThanOrEqual(1);
+    }
   });
 
   it("reports lost tracking when legs are not visible", () => {
@@ -88,7 +172,7 @@ describe("SquatAnalyzer", () => {
 
   it("reset() clears counts", () => {
     const a = new SquatAnalyzer();
-    path([175, 85, 175]).forEach((k, i) => a.update(squatFrame({ knee: k }, i * 33)));
+    path([175, 40, 175]).forEach((k, i) => a.update(squatFrame({ knee: k }, i * 33)));
     a.reset();
     const r = a.update(squatFrame({ knee: 175 }, 9999));
     expect(r.reps).toBe(0);

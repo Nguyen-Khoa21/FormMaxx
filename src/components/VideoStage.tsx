@@ -1,20 +1,21 @@
 import { useEffect, useState, type RefObject } from "react";
 import type { ExerciseMeta } from "../exercises";
 import type { AnalysisResult } from "../exercises/types";
-import type { SourceKind } from "../hooks/useVideoSource";
+import type { ClipState } from "../hooks/useClipAnalysis";
 
 interface Props {
   videoRef: RefObject<HTMLVideoElement | null>;
   canvasRef: RefObject<HTMLCanvasElement | null>;
-  kind: SourceKind;
-  mirrored: boolean;
+  hasFile: boolean;
+  clip: ClipState;
+  /** Analysis at the frame being shown. */
   result: AnalysisResult | null;
   exercise: ExerciseMeta;
   engineReady: boolean;
   onDropFile: (f: File) => void;
 }
 
-export function VideoStage({ videoRef, canvasRef, kind, mirrored, result, exercise, engineReady, onDropFile }: Props) {
+export function VideoStage({ videoRef, canvasRef, hasFile, clip, result, exercise, engineReady, onDropFile }: Props) {
   const [aspect, setAspect] = useState(16 / 9);
   const [dragOver, setDragOver] = useState(false);
 
@@ -53,20 +54,25 @@ export function VideoStage({ videoRef, canvasRef, kind, mirrored, result, exerci
           ref={videoRef}
           playsInline
           muted
-          className={`absolute inset-0 h-full w-full object-contain ${kind === "none" ? "invisible" : ""}`}
-          style={{ transform: mirrored ? "scaleX(-1)" : undefined }}
+          className={`absolute inset-0 h-full w-full object-contain ${hasFile ? "" : "invisible"}`}
         />
-        <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
+        <canvas
+          ref={canvasRef}
+          className={`pointer-events-none absolute inset-0 h-full w-full ${clip.status === "done" ? "" : "invisible"}`}
+        />
 
-        {kind === "none" && (
+        {!hasFile && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-8 text-center">
             <div className="grid h-14 w-14 place-items-center rounded-2xl border border-zinc-800 bg-zinc-900 text-2xl">◎</div>
-            <p className="text-lg font-semibold text-zinc-100">Bật webcam hoặc kéo thả video vào đây</p>
+            <p className="text-lg font-semibold text-zinc-100">Kéo thả video vào đây</p>
+            <p className="max-w-md text-sm text-zinc-400">
+              App phân tích lần lượt TỪNG khung hình bằng model đang chọn (Heavy là chính xác nhất), xong mới cho xem lại kèm kết quả.
+            </p>
             <p className="max-w-md text-sm text-zinc-500">{exercise.cameraTip}</p>
           </div>
         )}
 
-        {kind !== "none" && result && (
+        {clip.status === "done" && result && (
           <>
             {/* HUD: big enough to read from a few meters away */}
             <div className="absolute top-3 left-3 flex items-stretch gap-2">
@@ -98,8 +104,29 @@ export function VideoStage({ videoRef, canvasRef, kind, mirrored, result, exerci
           </>
         )}
 
-        {kind !== "none" && !engineReady && (
+        {hasFile && !engineReady && (
           <div className="absolute inset-0 grid place-items-center bg-zinc-950/60 text-sm text-zinc-300">Đang tải model pose…</div>
+        )}
+
+        {hasFile && engineReady && clip.status === "analyzing" && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-zinc-950/75 p-6 text-center">
+            <div className="text-sm font-semibold text-zinc-100">Đang phân tích từng khung hình…</div>
+            <div className="h-2 w-72 max-w-full overflow-hidden rounded-full bg-zinc-800">
+              <div
+                className="h-full rounded-full bg-lime-300 transition-[width]"
+                style={{ width: `${clip.progress ? (clip.progress.done / clip.progress.total) * 100 : 0}%` }}
+              />
+            </div>
+            <div className="font-mono text-xs text-zinc-400 tabular-nums">
+              {clip.progress ? `${clip.progress.done} / ${clip.progress.total} khung` : "Đang đo tốc độ khung hình…"}
+            </div>
+          </div>
+        )}
+
+        {hasFile && clip.status === "error" && (
+          <div className="absolute inset-0 grid place-items-center bg-zinc-950/75 p-6 text-center text-sm text-red-300">
+            Phân tích thất bại: {clip.error}
+          </div>
         )}
       </div>
     </div>
