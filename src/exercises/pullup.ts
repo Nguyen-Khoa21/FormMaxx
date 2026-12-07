@@ -90,6 +90,8 @@ function chinY(im: Landmark[], minVis: number): { y: number; source: "mouth" | "
 class RepStats {
   minElbow = Infinity;
   maxElbowInLower = 0;
+  /** When the arms last got straighter while lowering. */
+  maxElbowAt = 0;
   reachedTop = false;
   hipXMin = Infinity;
   hipXMax = -Infinity;
@@ -137,19 +139,73 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
   private history: RepRecord[] = [];
   private rep: RepStats;
   private pending: PendingLockout | null = null;
+  /** Consecutive frames seen hanging while in SETUP. */
+  private setupHangFrames = 0;
+  /** Straightest elbow seen since the current hang began. */
+  private hangMaxElbow = 0;
+  private lastT = 0;
+  private lastView: CameraView = "front";
+  private lastElbow = NaN;
+  /** Consecutive frames with the hands down by the body (athlete let go of the bar). */
+  private offBarFrames = 0;
+  /** Straightest elbow seen while hanging anywhere in the set — what this camera + pose model can show as "straight". */
+  private bestHang: SustainedMax;
   private flash: { faults: ActiveFault[]; until: number } | null = null;
 
   constructor(cfg: Partial<PullupConfig> = {}, common: Partial<CommonConfig> = {}) {
     this.cfg = { ...PULLUP_CONFIG, ...cfg };
     this.common = { ...COMMON_CONFIG, ...common };
     this.tracker = new FaultTracker(this.common.faultMinFrames);
-    this.viewTracker = new ViewTracker(this.cfg.frontViewRatio);
+    this.viewTracker = new ViewTracker(this.cfg.frontMaxYaw, this.cfg.sideMinYaw);
     this.rep = this.newRep(0);
+    this.bestHang = new SustainedMax(this.common.faultMinFrames);
   }
 
   finish(): RepRecord[] {
+    // A rep still going when the clip ends is closed with what was seen of it.
+    this.closeOpenRep();
+    this.phase = "HANG";
     this.resolveLockout();
+    this.excuseUnreachableLockout();
     return this.history;
+  }
+
+  /**
+   * Close a rep that is cut short (clip ended, athlete let go of the bar) with
+   * what was seen of it, if it got to the top. Lockout: from the straightest the arms got while
+   * lowering — unless they were still straightening when it was cut.
+   */
+  private closeOpenRep(): RepRecord | null {
+    const c = this.cfg;
+    if (this.phase === "LOWER") {
+      const v = judge(PULLUP_FAULTS.noLockout, 180 - this.rep.maxElbowInLower, c.lockoutElbowFlexion, c.lockoutBand, true);
+      // Cut while the arms were still opening up: the lockout may have come right after.
+      const stillStraightening = this.lastElbow >= this.rep.maxElbowInLower - 3 && this.lastT - this.rep.maxElbowAt < c.lockoutHoldMs;
+      return this.finishRep(this.lastT, this.lastView, v.status === "fail" && stillStraightening ? uncertain(PULLUP_FAULTS.noLockout, "low_quality", v.measured) : v);
+    }
+    if (this.phase === "TOP") return this.finishRep(this.lastT, this.lastView, uncertain(PULLUP_FAULTS.noLockout, "low_quality"));
+    // A pull cut off before the top: we can't tell how far it would have gone — not a rep, not a partial.
+    return null;
+  }
+
+  /**
+   * If even the straightest hang of the whole set does not read as locked out,
+   * this camera angle + pose model cannot show straight arms (MediaPipe often
+   * tops out near 150° on a real dead hang): a "not locked out" there is not
+   * evidence, so it becomes "uncertain".
+   */
+  private excuseUnreachableLockout(): void {
+    const c = this.cfg;
+    const best = this.bestHang.value;
+    if (!Number.isFinite(best)) return;
+    if (judge(PULLUP_FAULTS.noLockout, 180 - best, c.lockoutElbowFlexion, c.lockoutBand, true).status === "pass") return;
+    this.history = this.history.map((rec) => {
+      if (!rec.verdicts.some((v) => v.fault.id === PULLUP_FAULTS.noLockout.id && v.status === "fail")) return rec;
+      const verdicts = rec.verdicts.map((v) =>
+        v.fault.id === PULLUP_FAULTS.noLockout.id && v.status === "fail" ? { ...v, status: "uncertain" as const, reason: "low_quality" as const } : v,
+      );
+      return { ...rec, verdicts, faults: failsOf(verdicts), metrics: { ...rec.metrics, bestHangElbow: round(best) } };
+    });
   }
 
   reset(): void {
@@ -159,6 +215,13 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     this.history = [];
     this.flash = null;
     this.pending = null;
+    this.setupHangFrames = 0;
+    this.hangMaxElbow = 0;
+    this.lastT = 0;
+    this.lastView = "front";
+    this.lastElbow = NaN;
+    this.offBarFrames = 0;
+    this.bestHang.reset();
     this.rep = this.newRep(0);
     this.tracker.reset();
     this.viewTracker.reset();
@@ -207,6 +270,8 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
 
     // ---- measurements -------------------------------------------------------
     const view = this.viewTracker.update(frame);
+    this.lastT = t;
+    this.lastView = view;
     const elbowOf = (s: Side) => jointAngle(w[SIDE[s].shoulder], w[SIDE[s].elbow], w[SIDE[s].wrist]);
     const elbowL = leftOk ? elbowOf("left") : NaN;
     const elbowR = rightOk ? elbowOf("right") : NaN;
@@ -220,6 +285,10 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     // Hanging from a bar: wrists clearly above the head, not just above the shoulders
     // (arms held out sideways would otherwise pass).
     const hanging = barY < chin.y - (shoulderY - chin.y);
+    // Hands down by the body: wrists below the middle of the torso (never true on the bar, even at the top).
+    const hipYs = sides.map((s) => SIDE[s].hip).filter((i) => isVisible(im[i], minVis));
+    const offBar = hipYs.length > 0 && barY > shoulderY + 0.5 * (hipYs.reduce((sum, i) => sum + im[i].y, 0) / hipYs.length - shoulderY);
+    this.offBarFrames = offBar ? this.offBarFrames + 1 : 0;
     const chinAboveBar = barY - chin.y;
     const chinOver = chinAboveBar > this.cfg.chinOverBarMargin;
     const wristVis = (im[LM.LEFT_WRIST].visibility + im[LM.RIGHT_WRIST].visibility) / 2;
@@ -247,12 +316,30 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
       this.phase = "PULL";
     };
 
+    this.bestHang.push(hanging ? elbow : NaN);
+    if (this.offBarFrames >= this.common.faultMinFrames && this.phase !== "SETUP") {
+      // Let go of the bar: whatever rep was going ends here, and a new set starts from SETUP.
+      finished = this.closeOpenRep();
+      lockoutResolved = this.resolveLockout();
+      this.phase = "SETUP";
+      this.setupHangFrames = 0;
+      this.hangMaxElbow = 0;
+    }
+
     switch (this.phase) {
       case "SETUP":
-        if (hanging && elbow >= this.cfg.hangAngle) this.phase = "HANG";
+        // Counting must not hinge on a form threshold: a set filmed from mid-hang, or a pose
+        // model that under-reads straight arms (MediaPipe often tops out near 150°), still starts.
+        // How straight the arms got is judged separately (lockout verdict).
+        this.setupHangFrames = hanging ? this.setupHangFrames + 1 : 0;
+        this.hangMaxElbow = hanging ? Math.max(this.hangMaxElbow, elbow) : 0;
+        if (this.setupHangFrames >= this.common.faultMinFrames) this.phase = "HANG";
         break;
       case "HANG":
-        if (elbow < this.cfg.pullStartAngle) {
+        this.hangMaxElbow = Math.max(this.hangMaxElbow, elbow);
+        // A pull starts once the elbows bend clearly from this hang, whatever angle it reads as —
+        // with the hands still up on the bar (bending the arms after letting go is not a pull).
+        if (hanging && elbow < Math.min(this.cfg.pullStartAngle, this.hangMaxElbow - this.cfg.pullStartDrop)) {
           lockoutResolved = this.resolveLockout();
           startRep();
         }
@@ -264,15 +351,18 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
         } else if (elbow > this.rep.minElbow + this.cfg.reboundDeg) {
           this.phase = "LOWER"; // gave up before reaching the bar
           this.rep.maxElbowInLower = elbow;
+          this.rep.maxElbowAt = t;
         }
         break;
       case "TOP":
         if (!chinOver) {
           this.phase = "LOWER";
           this.rep.maxElbowInLower = elbow;
+          this.rep.maxElbowAt = t;
         }
         break;
       case "LOWER":
+        if (elbow > this.rep.maxElbowInLower + 1) this.rep.maxElbowAt = t;
         this.rep.maxElbowInLower = Math.max(this.rep.maxElbowInLower, elbow);
         if (elbow >= this.cfg.hangAngle) {
           finished = this.finishRep(t, view, null);
@@ -284,6 +374,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
             frames: 0,
           };
           this.phase = "HANG";
+          this.hangMaxElbow = elbow;
         } else if (elbow < this.rep.maxElbowInLower - this.cfg.reboundDeg) {
           // Started the next pull without straightening the arms.
           const lockout = judge(
@@ -299,6 +390,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
         break;
     }
 
+    this.lastElbow = elbow;
     const inRep = this.phase === "PULL" || this.phase === "TOP" || this.phase === "LOWER";
     const r = this.rep;
     if (inRep) {
@@ -373,7 +465,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
         reachedTop: r.reachedTop,
         hipSwing: round(hipSwing, 2),
         hipAngle: round(hipAngle),
-        viewRatio: round(this.viewTracker.ratio, 2),
+        viewYaw: round(this.viewTracker.yaw),
         wristVis: round(wristVis, 2),
         lockoutPending: this.pending !== null,
       },

@@ -10,6 +10,12 @@ const REASON_LABEL: Record<NonNullable<FaultVerdict["reason"]>, string> = {
   mode_disabled: "tắt theo chế độ",
 };
 
+const VIEW_LABEL: Record<NonNullable<AnalysisResult["view"]>, string> = {
+  front: "chính diện",
+  oblique: "chéo",
+  side: "bên cạnh",
+};
+
 const hasUncertain = (r: RepRecord) => r.verdicts.some((v) => v.status === "uncertain");
 
 function verdictTitle(v: FaultVerdict): string {
@@ -64,7 +70,7 @@ export function RepPanel({ result, exercise }: { result: AnalysisResult | null; 
 export function AnglesPanel({ result }: { result: AnalysisResult | null }) {
   const angles = result?.angles ?? [];
   return (
-    <Card title="Góc khớp" right={result?.view && <span className="text-[11px] text-zinc-500">View: {result.view === "front" ? "chính diện" : "nghiêng"}</span>}>
+    <Card title="Góc khớp" right={result?.view && <span className="text-[11px] text-zinc-500">Góc quay: {VIEW_LABEL[result.view]}</span>}>
       {angles.length === 0 ? (
         <p className="text-sm text-zinc-500">Chưa có dữ liệu.</p>
       ) : (

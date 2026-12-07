@@ -1,0 +1,106 @@
+import type { PoseClip } from "./extractSequence";
+import { LANDMARK_COUNT } from "./landmarks";
+import type { Landmark, PoseFrame } from "./types";
+
+/**
+ * Poses computed outside the browser (server/pose3d/export_app.py — e.g. SAM 3D
+ * Body), in MediaPipe's 33-landmark layout so the analyzers run on them as is.
+ */
+export const IMPORT_FORMAT = "formmaxx-pose-v1";
+
+interface FileFrame {
+  /** Video frame index. */
+  i: number;
+  missing?: boolean;
+  /** 33 × [x, y, z, visibility], x/y normalized to 0..1. */
+  image?: number[][];
+  /** 33 × [x, y, z] meters, origin between the hips, y down. */
+  world?: number[][];
+}
+
+interface PoseFile {
+  format: string;
+  engine: string;
+  video: string;
+  width: number;
+  height: number;
+  fps: number;
+  frameCount: number;
+  frames: FileFrame[];
+}
+
+export interface ImportedClip extends PoseClip {
+  /** File name of the video the poses were computed on. */
+  video: string;
+}
+
+const fail = (msg: string): never => {
+  throw new Error(msg);
+};
+
+const isNum = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
+
+function landmarks(rows: unknown, width: number, what: string, frame: number): Landmark[] {
+  if (!Array.isArray(rows) || rows.length !== LANDMARK_COUNT) fail(`Khung ${frame}: "${what}" phải có ${LANDMARK_COUNT} điểm.`);
+  return (rows as unknown[]).map((row, k) => {
+    if (!Array.isArray(row) || row.length < width || !row.slice(0, width).every(isNum)) fail(`Khung ${frame}: điểm ${k} của "${what}" không hợp lệ.`);
+    const r = row as number[];
+    return { x: r[0], y: r[1], z: r[2], visibility: width === 4 ? r[3] : (r[3] ?? 1) };
+  });
+}
+
+/** Parse an exported pose file into a clip with one entry per video frame. */
+export function parsePoseFile(text: string): ImportedClip {
+  let data: PoseFile;
+  try {
+    data = JSON.parse(text) as PoseFile;
+  } catch {
+    return fail("File không phải JSON.");
+  }
+  if (data?.format !== IMPORT_FORMAT) fail(`Không đúng định dạng (cần "${IMPORT_FORMAT}", tạo bằng server/pose3d/export_app.py).`);
+  const { fps, frameCount, width, height } = data;
+  if (![fps, frameCount, width, height].every((n) => isNum(n) && n > 0)) fail("Thiếu fps, số khung hoặc kích thước video.");
+  if (!Array.isArray(data.frames) || data.frames.length === 0) fail("File không có khung nào.");
+
+  const frameDur = 1000 / fps;
+  const aspect = width / height;
+  const records = data.frames
+    .map((f) => {
+      if (!Number.isInteger(f?.i) || f.i < 0) fail("Có khung thiếu chỉ số i.");
+      if (f.missing) return { i: f.i, pose: null };
+      return { i: f.i, pose: { image: landmarks(f.image, 4, "image", f.i), world: landmarks(f.world, 3, "world", f.i) } };
+    })
+    .sort((a, b) => a.i - b.i);
+
+  // Every video frame takes the nearest computed frame (files may skip frames with --stride).
+  // One person per frame (the exporter tracks a single athlete), or nobody.
+  const candidates: PoseFrame[][] = Array.from({ length: Math.round(frameCount) }, () => []);
+  let k = 0;
+  for (let j = 0; j < candidates.length; j++) {
+    while (k + 1 < records.length && Math.abs(records[k + 1].i - j) < Math.abs(records[k].i - j)) k++;
+    const pose = records[k].pose;
+    if (pose) candidates[j] = [{ ...pose, timestamp: (j + 0.5) * frameDur, aspect }];
+  }
+
+  return {
+    candidates,
+    frameDurationMs: frameDur,
+    fps,
+    durationMs: candidates.length * frameDur,
+    width,
+    height,
+    engine: String(data.engine || "Imported"),
+    video: String(data.video || ""),
+  };
+}
+
+/** Human-readable reasons the file may not belong to the loaded video, empty if it looks right. */
+export function mismatchWarnings(clip: ImportedClip, video: { durationS: number; width: number; height: number; name: string | null }): string[] {
+  const out: string[] = [];
+  if (video.width && video.height && (video.width !== clip.width || video.height !== clip.height))
+    out.push(`kích thước ${clip.width}×${clip.height} khác video ${video.width}×${video.height}`);
+  if (Number.isFinite(video.durationS) && Math.abs(video.durationS * 1000 - clip.durationMs) > Math.max(500, 2 * clip.frameDurationMs))
+    out.push(`dài ${(clip.durationMs / 1000).toFixed(1)}s, video dài ${video.durationS.toFixed(1)}s`);
+  if (clip.video && video.name && clip.video !== video.name) out.push(`tạo từ "${clip.video}", không phải "${video.name}"`);
+  return out;
+}

@@ -53,5 +53,13 @@ export function analyzeClip(analyzer: ExerciseAnalyzer, frames: ReadonlyArray<Po
   const finished = analyzer.finish();
   const history = occlusion ? markOccludedReps(finished, occlusion) : finished;
   const last = perFrame[perFrame.length - 1];
-  return { perFrame, history, reps: last?.reps ?? 0, partialReps: last?.partialReps ?? 0 };
+  // finish() may close a rep that was still in progress on the last frame.
+  const seen = (last?.reps ?? 0) + (last?.partialReps ?? 0);
+  const closedAtEnd = history.filter((r) => r.index > seen);
+  return {
+    perFrame,
+    history,
+    reps: (last?.reps ?? 0) + closedAtEnd.filter((r) => r.counted).length,
+    partialReps: (last?.partialReps ?? 0) + closedAtEnd.filter((r) => !r.counted).length,
+  };
 }

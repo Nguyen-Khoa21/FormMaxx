@@ -25,7 +25,7 @@ export const EXERCISES: Record<ExerciseId, ExerciseMeta> = {
     id: "squat",
     name: "Squat",
     cameraTip:
-      "Quay NGANG (bên cạnh), camera ngang hông, thấy cả người từ đầu tới bàn chân: đo được độ sâu, độ đổ thân, nhấc gót và đứng thẳng ở đỉnh. Quay CHÍNH DIỆN chỉ để sàng lọc gối chụm và lệch trái/phải — từ một camera đây chỉ là cờ cảnh báo, không phải số đo 3D.",
+      "Quay NGANG (bên cạnh), camera ngang hông, thấy cả người từ đầu tới bàn chân: đo được độ sâu, độ đổ thân, nhấc gót và đứng thẳng ở đỉnh. Quay CHÍNH DIỆN chỉ để sàng lọc gối chụm và lệch trái/phải — từ một camera đây chỉ là cờ cảnh báo, không phải số đo 3D. Quay CHÉO thì không chấm lệch trái/phải hay gối chụm (chân phía xa bị che, so hai bên không tin được).",
     phases: [
       { id: "SETUP", label: "Chuẩn bị" },
       { id: "TOP", label: "Đứng" },
@@ -39,7 +39,7 @@ export const EXERCISES: Record<ExerciseId, ExerciseMeta> = {
     id: "pullup",
     name: "Pull-up",
     cameraTip:
-      "Quay NGANG (bên cạnh), thấy rõ thanh xà, đầu, tay và hông: đo được cằm qua xà, duỗi tay, đu người và co gối lấy đà. Quay CHÍNH DIỆN hoặc SAU LƯNG chỉ khi muốn kiểm tra kéo lệch tay.",
+      "Quay NGANG (bên cạnh), thấy rõ thanh xà, đầu, tay và hông: đo được cằm qua xà, duỗi tay, đu người và co gối lấy đà. Quay CHÍNH DIỆN hoặc SAU LƯNG chỉ khi muốn kiểm tra kéo lệch tay — quay chéo thì không chấm lệch tay.",
     phases: [
       { id: "SETUP", label: "Chuẩn bị" },
       { id: "HANG", label: "Treo" },

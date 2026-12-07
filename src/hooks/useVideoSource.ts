@@ -4,9 +4,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 export function useVideoSource() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const urlRef = useRef<string | null>(null);
-  const [fileName, setFileName] = useState<string | null>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const fileName = file?.name ?? null;
   /** Changes on every load, so the same file loaded twice is analyzed again. */
   const [fileId, setFileId] = useState(0);
+  const idRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
 
   const release = useCallback(() => {
@@ -21,10 +23,11 @@ export function useVideoSource() {
   }, []);
 
   const loadFile = useCallback(
-    (file: File) => {
+    /** Returns the new fileId (null if the file was refused). */
+    (file: File): number | null => {
       if (!file.type.startsWith("video/")) {
         setError("File không phải video.");
-        return;
+        return null;
       }
       setError(null);
       release();
@@ -35,26 +38,27 @@ export function useVideoSource() {
       v.muted = true;
       v.loop = false;
       v.src = url;
-      setFileName(file.name);
-      setFileId((n) => n + 1);
+      setFile(file);
+      setFileId(++idRef.current);
+      return idRef.current;
     },
     [release],
   );
 
   const stop = useCallback(() => {
     release();
-    setFileName(null);
-    setFileId((n) => n + 1);
+    setFile(null);
+    setFileId(++idRef.current);
   }, [release]);
 
   // On unmount (and on StrictMode / Fast Refresh effect re-runs) release the blob.
   useEffect(
     () => () => {
       release();
-      setFileName(null);
+      setFile(null);
     },
     [release],
   );
 
-  return { videoRef, fileName, fileId, hasFile: fileName !== null, error, loadFile, stop };
+  return { videoRef, file, fileName, fileId, hasFile: fileName !== null, error, loadFile, stop };
 }

@@ -28,6 +28,15 @@ export function buildFrame(points: Partial<Record<number, V3>>, t: number, proj:
 
 const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 
+/** Turn the person about the vertical axis: 0° = facing the camera, 90° = side-on (forward → +x). */
+function turn(pts: Partial<Record<number, V3>>, yawDeg: number) {
+  const c = Math.cos(yawDeg * DEG), s = Math.sin(yawDeg * DEG);
+  for (const key of Object.keys(pts)) {
+    const [x, y, z] = pts[Number(key)]!;
+    pts[Number(key)] = [x * c - z * s, y, x * s + z * c];
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Squat
 // ---------------------------------------------------------------------------
@@ -38,6 +47,8 @@ export interface SquatPose {
   /** Torso lean from vertical. Default = shin lean (torso parallel to the shin). */
   lean?: number;
   view?: "side" | "front";
+  /** Build the front-view pose turned by this many degrees (overrides `view`). */
+  yaw?: number;
   valgus?: number; // front view: how far (m) each knee moves toward the midline
   heelLift?: number; // m the heel is raised
 }
@@ -51,7 +62,7 @@ export function squatFrame(p: SquatPose, t: number): PoseFrame {
   const s = (p.shinLean ?? shinLeanFor(p.knee)) * DEG;
   const lean = (p.lean ?? p.shinLean ?? shinLeanFor(p.knee)) * DEG;
   const pts: Partial<Record<number, V3>> = {};
-  const front = p.view === "front";
+  const front = p.view === "front" || p.yaw !== undefined;
 
   // Knee→ankle direction in the sagittal plane (forward, down): u = (−sin s, cos s).
   // Rotating it by the knee angle k gives the knee→hip direction (hip goes back as k closes).
@@ -83,6 +94,7 @@ export function squatFrame(p: SquatPose, t: number): PoseFrame {
   // Front view: shoulders are hip-width apart in x; side view: they overlap in x.
   const sh = pts[LM.LEFT_SHOULDER]!;
   pts[LM.NOSE] = add(front ? [0, sh[1], sh[2]] : sh, [front ? 0 : 0.08, -0.25, 0]);
+  if (p.yaw !== undefined) turn(pts, p.yaw);
   return buildFrame(pts, t, { cx: 0.5, cy: 0.9, scale: 0.4 });
 }
 
@@ -96,6 +108,8 @@ export interface PullupPose {
   hipZ?: number; // fore-aft hip offset (m) — swinging, visible from the side
   kneeRaise?: number; // degrees the thighs are raised forward
   view?: "front" | "side";
+  /** Turn the front-view pose by this many degrees (overrides `view`). */
+  yaw?: number;
   wristVis?: number; // wrist visibility (the bar often hides the hands)
 }
 
@@ -128,13 +142,9 @@ export function pullupFrame(p: PullupPose, t: number): PoseFrame {
   pts[LM.MOUTH_RIGHT] = [-0.03, shY - 0.18, 0];
   pts[LM.LEFT_EAR] = [0.07, shY - 0.21, 0];
   pts[LM.RIGHT_EAR] = [-0.07, shY - 0.21, 0];
-  if (p.view === "side") {
-    // Turn the person 90° about the vertical axis: forward (−z) now points along +x in the image.
-    for (const key of Object.keys(pts)) {
-      const [x, y, z] = pts[Number(key)]!;
-      pts[Number(key)] = [-z, y, x];
-    }
-  }
+  // Side view: forward (−z) now points along +x in the image.
+  if (p.yaw !== undefined) turn(pts, p.yaw);
+  else if (p.view === "side") turn(pts, 90);
   const vis = p.wristVis === undefined ? {} : { [LM.LEFT_WRIST]: p.wristVis, [LM.RIGHT_WRIST]: p.wristVis };
   return buildFrame(pts, t, { cx: 0.5, cy: 0.5, scale: 0.4 }, vis);
 }

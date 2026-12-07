@@ -127,6 +127,8 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
   private history: RepRecord[] = [];
   private rep: RepStats;
   private pending: PendingLockout | null = null;
+  private lastT = 0;
+  private lastView: CameraView = "front";
 
   // standing baselines, learned at the top
   private heelBaseline: number | null = null;
@@ -138,12 +140,22 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     this.cfg = { ...SQUAT_CONFIG, ...cfg };
     this.common = { ...COMMON_CONFIG, ...common };
     this.tracker = new FaultTracker(this.common.faultMinFrames);
-    this.viewTracker = new ViewTracker(this.cfg.frontViewRatio);
+    this.viewTracker = new ViewTracker(this.cfg.frontMaxYaw, this.cfg.sideMinYaw);
     this.rep = this.newRep(0);
   }
 
   finish(): RepRecord[] {
     this.resolveLockout();
+    // Clip ended on the way up: the bottom was seen, so the rep is closed with it.
+    // Standing up was not seen — lockout can't be judged. (Ended still going down: not a rep yet.)
+    if (this.phase === "ASCENT") {
+      const rec = this.finishRep(this.lastT, this.lastView);
+      const lockout =
+        this.lastView === "side" ? uncertain(SQUAT_FAULTS.noLockout, "low_quality") : notApplicable(SQUAT_FAULTS.noLockout, "wrong_view");
+      const verdicts = [...rec.verdicts, lockout];
+      this.history = this.history.map((r) => (r === rec ? { ...rec, verdicts, faults: failsOf(verdicts) } : r));
+      this.phase = "TOP";
+    }
     return this.history;
   }
 
@@ -156,6 +168,8 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     this.fppaBaseline = { left: null, right: null };
     this.flash = null;
     this.pending = null;
+    this.lastT = 0;
+    this.lastView = "front";
     this.rep = this.newRep(0);
     this.tracker.reset();
     this.viewTracker.reset();
@@ -203,6 +217,8 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
 
     // ---- measurements -------------------------------------------------------
     const view = this.viewTracker.update(frame);
+    this.lastT = frame.timestamp;
+    this.lastView = view;
     const kneeOf = (s: Side) => jointAngle(w[SIDE[s].hip], w[SIDE[s].knee], w[SIDE[s].ankle]);
     const kneeL = leftOk ? kneeOf("left") : NaN;
     const kneeR = rightOk ? kneeOf("right") : NaN;
@@ -387,7 +403,7 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
         torsoLean: round(torsoLean),
         shinLean: round(shinLean),
         torsoMinusShin: round(torsoMinusShin),
-        viewRatio: round(this.viewTracker.ratio, 2),
+        viewYaw: round(this.viewTracker.yaw),
         fppaL: round(fppa.left),
         fppaR: round(fppa.right),
         fppaIncrease: Number.isFinite(fppaIncrease) ? round(fppaIncrease) : "—",
@@ -471,8 +487,8 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     if (!p) return null;
     const c = this.cfg;
     let v: FaultVerdict;
-    if (p.view === "front") {
-      // Knee/hip extension mostly happens along the camera axis from the front.
+    if (p.view !== "side") {
+      // Knee/hip extension mostly happens along the camera axis from the front (and partly from a diagonal).
       v = notApplicable(SQUAT_FAULTS.noLockout, "wrong_view");
     } else if (!Number.isFinite(p.knee.value) || !Number.isFinite(p.hip.value)) {
       v = uncertain(SQUAT_FAULTS.noLockout, "low_quality");

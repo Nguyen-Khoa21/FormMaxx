@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { path, shinLeanFor, squatFrame, type SquatPose } from "../test/synth";
 import type { SquatConfig } from "./config";
+import { analyzeClip } from "./analyzeClip";
 import { SQUAT_FAULTS, SquatAnalyzer } from "./squat";
 import type { AnalysisResult, VerdictStatus } from "./types";
 
@@ -132,6 +133,28 @@ describe("SquatAnalyzer", () => {
     expect(status(side, SQUAT_FAULTS.valgus.id)).toBe("not_applicable");
   });
 
+  it("classifies the camera view from body yaw, unchanged by leaning into a deep squat", () => {
+    const viewsAt = (yaw: number) => {
+      const a = new SquatAnalyzer();
+      return new Set(path([175, 40, 175]).map((knee, i) => a.update(squatFrame({ knee, yaw }, i * 33)).view));
+    };
+    expect([...viewsAt(15)]).toEqual(["front"]);
+    expect([...viewsAt(45)]).toEqual(["oblique"]);
+    expect([...viewsAt(75)]).toEqual(["side"]);
+  });
+
+  it("oblique (diagonal) view: left/right and knee-caving checks are not judged, depth still is", () => {
+    const { result } = run(path([175, 40, 175]), (knee) => ({ yaw: 45, valgus: knee < 130 ? 0.1 : 0 }));
+    expect(result.view).toBe("oblique");
+    for (const f of [SQUAT_FAULTS.valgus, SQUAT_FAULTS.asymmetry]) {
+      const v = result.history[0].verdicts.find((x) => x.fault.id === f.id);
+      expect(v?.status).toBe("not_applicable");
+      expect(v?.reason).toBe("wrong_view");
+    }
+    expect(result.liveFaults.map((f) => f.id)).not.toContain(SQUAT_FAULTS.valgus.id);
+    expect(status(result, SQUAT_FAULTS.shallow.id)).toBe("pass");
+  });
+
   it("does not flag valgus when knees track over the feet", () => {
     const { result } = run(path([175, 40, 175]), { view: "front" });
     expect(status(result, SQUAT_FAULTS.valgus.id)).toBe("pass");
@@ -226,5 +249,15 @@ describe("SquatAnalyzer", () => {
       const result = runHidden([...hold(10), null, null, null, ...hold(10)]);
       expect(result.reps + result.partialReps).toBe(0);
     });
+  });
+
+  it("a clip that ends while standing up still counts the rep; one that ends going down does not", () => {
+    const frames = (knees: number[]) => knees.map((knee, i) => squatFrame({ knee }, i * 33));
+    const up = analyzeClip(new SquatAnalyzer(), frames([...path([175, 40, 175]), ...path([175, 40, 130])]));
+    expect(up.reps).toBe(2);
+    expect(up.history[0].verdicts.find((v) => v.fault.id === SQUAT_FAULTS.noLockout.id)?.status).not.toBe("fail");
+    const down = analyzeClip(new SquatAnalyzer(), frames([...path([175, 40, 175]), ...path([175, 60])]));
+    expect(down.reps).toBe(1);
+    expect(down.partialReps).toBe(0);
   });
 });
