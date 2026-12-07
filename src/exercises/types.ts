@@ -26,7 +26,8 @@ export interface AngleReading {
   joint: number;
 }
 
-export type CameraView = "front" | "side";
+/** Body yaw vs the camera: front ≤ ~30°, side ≥ ~55°, oblique in between (exercises/common.ts ViewTracker). */
+export type CameraView = "front" | "oblique" | "side";
 
 /**
  * Outcome of checking one fault on one rep.

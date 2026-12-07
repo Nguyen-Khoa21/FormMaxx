@@ -20,6 +20,17 @@ export type PullupMode = "strict" | "kipping";
  * within ±band of the threshold the rep gets "uncertain" instead of pass/fail.
  * Starting values — tune them against labelled footage (docs/technical-plan.md §8).
  */
+/**
+ * Camera view bands, as body yaw in degrees (0 = facing the camera, 90 = side-on).
+ * Left/right comparisons (asymmetry, knee caving) need both sides in view:
+ * front only. Sagittal checks (depth, torso, heel, swing) need side-on.
+ * Between the two (a diagonal camera) neither kind is judged.
+ */
+const VIEW_YAW = {
+  frontMaxYaw: 30,
+  sideMinYaw: 55,
+};
+
 export const SQUAT_CONFIG = {
   /** Knee angle above this = standing (TOP). Kept below the lockout threshold so an unfinished stand still ends the rep. */
   standAngle: 155,
@@ -63,8 +74,7 @@ export const SQUAT_CONFIG = {
   valgusBand: 3,
   /** FPPA is read while the knee is in this inner-angle window (ill-defined when the thigh points at the camera). */
   valgusKneeWindow: [90, 135] as [number, number],
-  /** Front view: still used to pick the front/side label. */
-  frontViewRatio: 0.45,
+  ...VIEW_YAW,
 
   /** Heel rise relative to standing baseline (in shin lengths) that counts as lifting. */
   heelLiftDelta: 0.06,
@@ -80,10 +90,15 @@ export const SQUAT_CONFIG = {
 export const PULLUP_CONFIG = {
   /** strict = USMC-style (no kip, no swing); kipping = CrossFit-style (kip/swing allowed). */
   mode: "strict" as PullupMode,
-  /** Elbow angle above this = dead hang. */
+  /** Elbow angle above this = straight-arm dead hang (starts the lockout watch after a rep). Not needed to start counting. */
   hangAngle: 155,
-  /** Elbow angle below this starts the pull. */
+  /**
+   * A pull starts when the elbow drops below this AND at least `pullStartDrop`
+   * below the straightest it was in this hang (so a hang that only reads ~150°
+   * still starts a rep, and a little wobble at 175° does not).
+   */
   pullStartAngle: 140,
+  pullStartDrop: 15,
   /** Elbow angle change used to detect direction reversal. */
   reboundDeg: 10,
 
@@ -109,8 +124,7 @@ export const PULLUP_CONFIG = {
   /** L/R elbow angle difference that counts as uneven pulling. Front/back view. */
   asymmetryDeg: 20,
   asymmetryBand: 5,
-  /** Shoulder width / torso length above this = front/back view. */
-  frontViewRatio: 0.45,
+  ...VIEW_YAW,
 };
 
 export type SquatConfig = typeof SQUAT_CONFIG;

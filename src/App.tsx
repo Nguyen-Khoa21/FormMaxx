@@ -1,15 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { drawPose } from "./components/drawPose";
 import { PlaybackControls } from "./components/PlaybackControls";
+import { Upgrade3D } from "./components/Upgrade3D";
 import { AnglesPanel, DebugPanel, FaultPanel, HistoryPanel, RepPanel } from "./components/Panels";
 import { Button, Card, Segmented } from "./components/ui";
 import { VideoStage } from "./components/VideoStage";
 import { DEFAULT_OPTIONS, EXERCISES, type BarPosition, type ExerciseId, type PullupMode } from "./exercises";
 import { analyzeClip } from "./exercises/analyzeClip";
 import type { AnalysisResult } from "./exercises/types";
-import { useClipAnalysis, usePlayhead } from "./hooks/useClipAnalysis";
+import { useClipAnalysis, usePlayhead, type ClipState } from "./hooks/useClipAnalysis";
 import { usePoseEngine } from "./hooks/usePoseEngine";
+import { useServer3D } from "./hooks/useServer3D";
 import { useVideoSource } from "./hooks/useVideoSource";
+import type { PoseClip } from "./pose/extractSequence";
+import { mismatchWarnings, parsePoseFile, type ImportedClip } from "./pose/importClip";
+import { diffRuns } from "./pose/server3d";
 import type { ModelVariant } from "./pose/types";
 
 export default function App() {
@@ -23,16 +28,54 @@ export default function App() {
   const source = useVideoSource();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const poseFileInput = useRef<HTMLInputElement>(null);
 
-  // 1) Pose for every frame — once per file and model variant.
-  const clipState = useClipAnalysis(source.videoRef, engineState.engine, source.fileId, source.hasFile);
+  // Poses computed outside the browser (server/pose3d, e.g. SAM 3D Body) for the loaded video.
+  const [imported, setImported] = useState<ImportedClip | null>(null);
+  const [useImported, setUseImported] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  /** Last finished MediaPipe run of this file, kept to show what the 3D poses changed. */
+  const [browserClip, setBrowserClip] = useState<PoseClip | null>(null);
+  useEffect(() => {
+    setImported(null);
+    setUseImported(false);
+    setImportError(null);
+    setBrowserClip(null);
+  }, [source.fileId]);
+  const showingImported = useImported && imported !== null;
+
+  // 1) Pose for every frame — once per file and model variant (paused while reviewing imported poses).
+  const browserState = useClipAnalysis(source.videoRef, engineState.engine, source.fileId, source.hasFile, !showingImported);
+  useEffect(() => {
+    if (browserState.status === "done") setBrowserClip(browserState.clip);
+  }, [browserState]);
+
+  // 1b) Meanwhile the local 3D service (server/pose3d/api.py) analyzes the same clip; its poses take over when ready.
+  const server3d = useServer3D(source.file, source.fileId);
+  useEffect(() => {
+    if (server3d.state.phase !== "done") return;
+    setImported(server3d.state.clip);
+    setUseImported(true);
+    setImportError(null);
+  }, [server3d.state]);
+  const clipState: ClipState = showingImported ? { status: "done", clip: imported } : browserState;
   const clip = clipState.status === "done" ? clipState.clip : null;
+  const v = source.videoRef.current;
+  const importWarnings =
+    imported && v ? mismatchWarnings(imported, { durationS: v.duration, width: v.videoWidth, height: v.videoHeight, name: source.fileName }) : [];
 
   // 2) Exercise analysis over the stored frames — cheap, re-runs when exercise/options change.
   const analysis = useMemo(
     () => (clip ? analyzeClip(exercise.create({ barPosition, pullupMode }), clip.frames) : null),
     [clip, exercise, barPosition, pullupMode],
   );
+
+  // What switching from MediaPipe to the imported 3D poses changed, rep by rep.
+  const upgradeDiff = useMemo(() => {
+    if (!imported || !browserClip) return null;
+    const run = (c: PoseClip) => analyzeClip(exercise.create({ barPosition, pullupMode }), c.frames).history;
+    return diffRuns(run(browserClip), run(imported));
+  }, [imported, browserClip, exercise, barPosition, pullupMode]);
 
   // 3) Review: show the frame under the playhead.
   const frameIndex = usePlayhead(source.videoRef, clip);
@@ -134,9 +177,59 @@ export default function App() {
                 ✕ Bỏ video
               </Button>
             )}
+            {source.hasFile && (
+              <Button variant="ghost" onClick={() => poseFileInput.current?.click()} title="File .app.json tạo bằng server/pose3d/export_app.py">
+                ⇪ Nạp kết quả 3D
+              </Button>
+            )}
+            <input
+              ref={poseFileInput}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={async (e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (!f) return;
+                try {
+                  setImported(parsePoseFile(await f.text()));
+                  setUseImported(true);
+                  setImportError(null);
+                } catch (err) {
+                  setImportError(err instanceof Error ? err.message : String(err));
+                }
+              }}
+            />
+            {imported && (
+              <Segmented
+                size="sm"
+                value={useImported ? "imported" : "browser"}
+                onChange={(val) => setUseImported(val === "imported")}
+                options={[
+                  { value: "browser", label: "MediaPipe (trình duyệt)" },
+                  { value: "imported", label: imported.engine },
+                ]}
+              />
+            )}
           </div>
 
+          <Upgrade3D
+            state={server3d.state}
+            retry={server3d.retry}
+            diff={upgradeDiff}
+            showing3D={showingImported}
+            onShowBrowser={() => setUseImported(false)}
+          />
+
           {source.error && <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2 text-sm text-red-300">{source.error}</div>}
+          {importError && (
+            <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2 text-sm text-red-300">Không nạp được kết quả 3D: {importError}</div>
+          )}
+          {importWarnings.length > 0 && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-sm text-amber-200">
+              Kết quả 3D có thể không thuộc video này: {importWarnings.join("; ")}.
+            </div>
+          )}
 
           <VideoStage
             videoRef={source.videoRef}
@@ -145,7 +238,7 @@ export default function App() {
             clip={clipState}
             result={current}
             exercise={exercise}
-            engineReady={engineState.status === "ready"}
+            engineReady={showingImported || engineState.status === "ready"}
             onDropFile={source.loadFile}
           />
 
@@ -174,7 +267,7 @@ export default function App() {
           <DebugPanel
             result={current}
             info={{
-              backend: engineState.engine?.backend ?? "—",
+              backend: showingImported ? imported.engine : (engineState.engine?.backend ?? "—"),
               frame: clip ? `${frameIndex + 1} / ${clip.frames.length}` : "—",
               fps: clip ? clip.fps.toFixed(2) : "—",
               detected: clip ? `${Math.round((clip.frames.filter(Boolean).length / clip.frames.length) * 100)}%` : "—",

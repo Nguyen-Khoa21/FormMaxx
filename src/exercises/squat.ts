@@ -134,7 +134,7 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     this.cfg = { ...SQUAT_CONFIG, ...cfg };
     this.common = { ...COMMON_CONFIG, ...common };
     this.tracker = new FaultTracker(this.common.faultMinFrames);
-    this.viewTracker = new ViewTracker(this.cfg.frontViewRatio);
+    this.viewTracker = new ViewTracker(this.cfg.frontMaxYaw, this.cfg.sideMinYaw);
     this.rep = this.newRep(0);
   }
 
@@ -377,7 +377,7 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
         torsoLean: round(torsoLean),
         shinLean: round(shinLean),
         torsoMinusShin: round(torsoMinusShin),
-        viewRatio: round(this.viewTracker.ratio, 2),
+        viewYaw: round(this.viewTracker.yaw),
         fppaL: round(fppa.left),
         fppaR: round(fppa.right),
         fppaIncrease: Number.isFinite(fppaIncrease) ? round(fppaIncrease) : "—",
@@ -456,8 +456,8 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     if (!p) return null;
     const c = this.cfg;
     let v: FaultVerdict;
-    if (p.view === "front") {
-      // Knee/hip extension mostly happens along the camera axis from the front.
+    if (p.view !== "side") {
+      // Knee/hip extension mostly happens along the camera axis from the front (and partly from a diagonal).
       v = notApplicable(SQUAT_FAULTS.noLockout, "wrong_view");
     } else if (!Number.isFinite(p.knee.value) || !Number.isFinite(p.hip.value)) {
       v = uncertain(SQUAT_FAULTS.noLockout, "low_quality");

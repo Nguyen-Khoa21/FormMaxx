@@ -12,19 +12,40 @@ export type ClipState =
  * Runs the pose engine on every frame of the loaded file, once per file and
  * engine (model variant). Exercise choice and thresholds don't need this
  * step again — they only re-run the analyzers over the stored frames.
+ *
+ * `enabled = false` pauses it (the <video> is needed for something else, e.g.
+ * reviewing imported poses). A finished result is kept, so turning it back on
+ * shows it again without re-analyzing; an unfinished run starts over.
  */
-export function useClipAnalysis(videoRef: RefObject<HTMLVideoElement | null>, engine: PoseEngine | null, fileId: number, hasFile: boolean) {
+export function useClipAnalysis(
+  videoRef: RefObject<HTMLVideoElement | null>,
+  engine: PoseEngine | null,
+  fileId: number,
+  hasFile: boolean,
+  enabled = true,
+) {
   const [state, setState] = useState<ClipState>({ status: "idle" });
   // Runs share one <video>: a new run waits until the cancelled one has fully stopped.
   const previousRun = useRef<Promise<unknown>>(Promise.resolve());
+  const finished = useRef<{ fileId: number; engine: PoseEngine; clip: PoseClip } | null>(null);
 
   useEffect(() => {
     const v = videoRef.current;
     if (!hasFile || !v) {
+      finished.current = null;
       setState({ status: "idle" });
       return;
     }
     if (!engine) return; // model still loading — the effect re-runs when it is ready
+    const done = finished.current;
+    if (done && done.fileId === fileId && done.engine === engine) {
+      setState({ status: "done", clip: done.clip });
+      return;
+    }
+    if (!enabled) {
+      setState({ status: "idle" });
+      return;
+    }
     const ctrl = new AbortController();
     setState({ status: "analyzing", progress: null });
     let lastUi = 0;
@@ -41,14 +62,16 @@ export function useClipAnalysis(videoRef: RefObject<HTMLVideoElement | null>, en
     previousRun.current = run.catch(() => undefined);
     run
       .then((clip) => {
-        if (!ctrl.signal.aborted) setState({ status: "done", clip });
+        if (ctrl.signal.aborted) return;
+        finished.current = { fileId, engine, clip };
+        setState({ status: "done", clip });
       })
       .catch((err: unknown) => {
         if (ctrl.signal.aborted) return;
         setState({ status: "error", error: err instanceof Error ? err.message : String(err) });
       });
     return () => ctrl.abort();
-  }, [videoRef, engine, fileId, hasFile]);
+  }, [videoRef, engine, fileId, hasFile, enabled]);
 
   return state;
 }

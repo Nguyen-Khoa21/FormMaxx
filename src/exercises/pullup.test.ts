@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { path, pullupFrame, type PullupPose } from "../test/synth";
 import type { PullupConfig } from "./config";
+import { analyzeClip } from "./analyzeClip";
 import { PULLUP_FAULTS, PullupAnalyzer } from "./pullup";
 import type { AnalysisResult, VerdictStatus } from "./types";
 
@@ -117,6 +118,38 @@ describe("PullupAnalyzer", () => {
     expect(status(fromSide, PULLUP_FAULTS.asymmetry.id)).toBe("not_applicable");
   });
 
+  it("oblique (diagonal) view: uneven arms are not judged — the far arm can't be measured reliably", () => {
+    const uneven = (e: number) => ({ elbowR: Math.min(180, e + 30) });
+    const slightTurn = run(path([175, 45, 175]), (e) => ({ ...uneven(e), yaw: 15 })).result;
+    expect(slightTurn.view).toBe("front");
+    expect(faultsOf(slightTurn)).toContain(PULLUP_FAULTS.asymmetry.id);
+
+    const diagonal = run(path([175, 45, 175]), (e) => ({ ...uneven(e), yaw: 45 })).result;
+    expect(diagonal.view).toBe("oblique");
+    expect(diagonal.history).toHaveLength(1); // a partial rep: the uneven pull never gets the chin over
+    expect(faultsOf(diagonal)).not.toContain(PULLUP_FAULTS.asymmetry.id);
+    const v = diagonal.history[0].verdicts.find((x) => x.fault.id === PULLUP_FAULTS.asymmetry.id);
+    expect(v?.status).toBe("not_applicable");
+    expect(v?.reason).toBe("wrong_view");
+  });
+
+  it("counts reps even when the straightest hang reads below the dead-hang angle", () => {
+    // Filmed from mid-hang / a pose model that under-reads extension: bottoms only reach ~148°.
+    const a = new PullupAnalyzer();
+    const { reps, history } = analyzeClip(a, path([148, 45, 146, 45, 148]).map((elbow, i) => pullupFrame({ elbow }, i * 33)));
+    expect(reps).toBe(2); // the second one is still coming down when the clip ends
+    // …and the short extension is still judged, not ignored.
+    for (const rep of history) expect(rep.verdicts.find((v) => v.fault.id === PULLUP_FAULTS.noLockout.id)?.status).toBe("fail");
+  });
+
+  it("a little wobble in a straight-arm hang does not start a rep", () => {
+    const wobble = [175, 168, 175, 166, 174, 175, 168, 175];
+    const { result, phases } = run(wobble);
+    expect(result.reps).toBe(0);
+    expect(result.partialReps).toBe(0);
+    expect(phases.has("PULL")).toBe(false);
+  });
+
   it("does not treat arms held out sideways as hanging", () => {
     const a = new PullupAnalyzer();
     const f = pullupFrame({ elbow: 175 }, 0);
@@ -135,9 +168,10 @@ describe("PullupAnalyzer", () => {
     expect(a.update(f).phase).toBe("SETUP");
   });
 
-  it("stays in SETUP until hanging with straight arms", () => {
-    const { result } = run([90, 90, 90]);
-    expect(result.phase).toBe("SETUP");
+  it("a bent-arm hang alone counts nothing", () => {
+    const { result } = run([90, 90, 90, 90]);
+    expect(result.phase).toBe("HANG");
     expect(result.reps).toBe(0);
+    expect(result.partialReps).toBe(0);
   });
 });

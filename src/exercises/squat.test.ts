@@ -121,6 +121,28 @@ describe("SquatAnalyzer", () => {
     expect(status(side, SQUAT_FAULTS.valgus.id)).toBe("not_applicable");
   });
 
+  it("classifies the camera view from body yaw, unchanged by leaning into a deep squat", () => {
+    const viewsAt = (yaw: number) => {
+      const a = new SquatAnalyzer();
+      return new Set(path([175, 40, 175]).map((knee, i) => a.update(squatFrame({ knee, yaw }, i * 33)).view));
+    };
+    expect([...viewsAt(15)]).toEqual(["front"]);
+    expect([...viewsAt(45)]).toEqual(["oblique"]);
+    expect([...viewsAt(75)]).toEqual(["side"]);
+  });
+
+  it("oblique (diagonal) view: left/right and knee-caving checks are not judged, depth still is", () => {
+    const { result } = run(path([175, 40, 175]), (knee) => ({ yaw: 45, valgus: knee < 130 ? 0.1 : 0 }));
+    expect(result.view).toBe("oblique");
+    for (const f of [SQUAT_FAULTS.valgus, SQUAT_FAULTS.asymmetry]) {
+      const v = result.history[0].verdicts.find((x) => x.fault.id === f.id);
+      expect(v?.status).toBe("not_applicable");
+      expect(v?.reason).toBe("wrong_view");
+    }
+    expect(result.liveFaults.map((f) => f.id)).not.toContain(SQUAT_FAULTS.valgus.id);
+    expect(status(result, SQUAT_FAULTS.shallow.id)).toBe("pass");
+  });
+
   it("does not flag valgus when knees track over the feet", () => {
     const { result } = run(path([175, 40, 175]), { view: "front" });
     expect(status(result, SQUAT_FAULTS.valgus.id)).toBe("pass");

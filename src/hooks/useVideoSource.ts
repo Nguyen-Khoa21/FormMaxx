@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 export function useVideoSource() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const urlRef = useRef<string | null>(null);
-  const [fileName, setFileName] = useState<string | null>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const fileName = file?.name ?? null;
   /** Changes on every load, so the same file loaded twice is analyzed again. */
   const [fileId, setFileId] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -35,7 +36,7 @@ export function useVideoSource() {
       v.muted = true;
       v.loop = false;
       v.src = url;
-      setFileName(file.name);
+      setFile(file);
       setFileId((n) => n + 1);
     },
     [release],
@@ -43,7 +44,7 @@ export function useVideoSource() {
 
   const stop = useCallback(() => {
     release();
-    setFileName(null);
+    setFile(null);
     setFileId((n) => n + 1);
   }, [release]);
 
@@ -51,10 +52,10 @@ export function useVideoSource() {
   useEffect(
     () => () => {
       release();
-      setFileName(null);
+      setFile(null);
     },
     [release],
   );
 
-  return { videoRef, fileName, fileId, hasFile: fileName !== null, error, loadFile, stop };
+  return { videoRef, file, fileName, fileId, hasFile: fileName !== null, error, loadFile, stop };
 }

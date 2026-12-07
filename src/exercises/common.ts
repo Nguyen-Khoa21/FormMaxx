@@ -1,4 +1,3 @@
-import { imageDistance, imageDx, midpoint } from "../geometry/angles";
 import { LM } from "../pose/landmarks";
 import type { Landmark, PoseFrame } from "../pose/types";
 import type { ActiveFault, CameraView, FaultDef, FaultVerdict, RepRecord, VerdictReason } from "./types";
@@ -150,45 +149,72 @@ export class SustainedMax {
 // ---------------------------------------------------------------------------
 
 /**
- * Shoulder width / torso length in the image: large when the person faces
- * (or turns their back to) the camera, near 0 when seen side-on.
+ * How far the body is turned away from the camera, in degrees about the
+ * vertical axis: 0 = facing the camera (or turning their back to it),
+ * 90 = seen exactly side-on. Read from the left→right shoulder and hip lines
+ * in world coordinates, which are camera-aligned, so leaning forward in a
+ * squat does not change it (an image width / torso length ratio would: the
+ * torso foreshortens as it leans toward the camera).
  */
-export function viewRatio(frame: PoseFrame): number {
-  const im = frame.image;
-  const torso = imageDistance(
-    midpoint(im[LM.LEFT_SHOULDER], im[LM.RIGHT_SHOULDER]),
-    midpoint(im[LM.LEFT_HIP], im[LM.RIGHT_HIP]),
-    frame.aspect,
-  );
-  return torso > 0 ? imageDx(im[LM.LEFT_SHOULDER], im[LM.RIGHT_SHOULDER], frame.aspect) / torso : NaN;
+export function bodyYaw(frame: PoseFrame): number {
+  const w = frame.world;
+  let x = 0;
+  let z = 0;
+  for (const [l, r] of [
+    [LM.LEFT_SHOULDER, LM.RIGHT_SHOULDER],
+    [LM.LEFT_HIP, LM.RIGHT_HIP],
+  ] as const) {
+    const dx = w[l].x - w[r].x;
+    const dz = w[l].z - w[r].z;
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-6) continue;
+    // Fold the line onto one half-plane so shoulders and hips add up whatever the sign.
+    const sign = dx < 0 || (dx === 0 && dz < 0) ? -1 : 1;
+    x += (sign * dx) / len;
+    z += (sign * dz) / len;
+  }
+  if (x === 0 && z === 0) return NaN;
+  return (Math.atan2(Math.abs(z), Math.abs(x)) * 180) / Math.PI;
 }
 
 /**
- * Smoothed front/side classification. A set is filmed from one spot, so the
- * view should not flicker frame to frame: the ratio is averaged and the label
- * only flips once it moves clearly past the threshold.
+ * Smoothed front / oblique / side classification. A set is filmed from one
+ * spot, so the view should not flicker frame to frame: the yaw is averaged
+ * and the label only changes once it is clearly inside another band.
+ *
+ * - front: yaw ≤ frontMaxYaw — both sides are seen, left/right can be compared.
+ * - side: yaw ≥ sideMinYaw — the sagittal plane faces the camera.
+ * - oblique: in between — neither: the far limb is partly hidden and its
+ *   depth is guessed, so left/right comparisons are not trustworthy.
  */
 export class ViewTracker {
   private avg: number | null = null;
   private current: CameraView | null = null;
 
   constructor(
-    private threshold: number,
-    private hysteresis = 0.08,
+    private frontMaxYaw: number,
+    private sideMinYaw: number,
+    private hysteresis = 4,
     private alpha = 0.15,
   ) {}
 
+  private classify(yaw: number, margin: number): CameraView | null {
+    if (yaw <= this.frontMaxYaw - margin) return "front";
+    if (yaw >= this.sideMinYaw + margin) return "side";
+    if (yaw >= this.frontMaxYaw + margin && yaw <= this.sideMinYaw - margin) return "oblique";
+    return null; // inside a hysteresis margin: keep the current label
+  }
+
   update(frame: PoseFrame): CameraView {
-    const r = viewRatio(frame);
-    if (Number.isFinite(r)) this.avg = this.avg === null ? r : this.avg + this.alpha * (r - this.avg);
+    const y = bodyYaw(frame);
+    if (Number.isFinite(y)) this.avg = this.avg === null ? y : this.avg + this.alpha * (y - this.avg);
     const a = this.avg ?? 0;
-    if (this.current === null) this.current = a > this.threshold ? "front" : "side";
-    else if (this.current === "side" && a > this.threshold + this.hysteresis) this.current = "front";
-    else if (this.current === "front" && a < this.threshold - this.hysteresis) this.current = "side";
+    this.current = this.current === null ? this.classify(a, 0) ?? "oblique" : this.classify(a, this.hysteresis) ?? this.current;
     return this.current;
   }
 
-  get ratio(): number {
+  /** Smoothed yaw in degrees. */
+  get yaw(): number {
     return this.avg ?? NaN;
   }
 

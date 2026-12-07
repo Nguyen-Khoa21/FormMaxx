@@ -133,17 +133,33 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
   private history: RepRecord[] = [];
   private rep: RepStats;
   private pending: PendingLockout | null = null;
+  /** Consecutive frames seen hanging while in SETUP. */
+  private setupHangFrames = 0;
+  /** Straightest elbow seen since the current hang began. */
+  private hangMaxElbow = 0;
+  private lastT = 0;
+  private lastView: CameraView = "front";
   private flash: { faults: ActiveFault[]; until: number } | null = null;
 
   constructor(cfg: Partial<PullupConfig> = {}, common: Partial<CommonConfig> = {}) {
     this.cfg = { ...PULLUP_CONFIG, ...cfg };
     this.common = { ...COMMON_CONFIG, ...common };
     this.tracker = new FaultTracker(this.common.faultMinFrames);
-    this.viewTracker = new ViewTracker(this.cfg.frontViewRatio);
+    this.viewTracker = new ViewTracker(this.cfg.frontMaxYaw, this.cfg.sideMinYaw);
     this.rep = this.newRep(0);
   }
 
   finish(): RepRecord[] {
+    // A rep still going when the clip ends is closed with what was seen of it.
+    if (this.phase === "LOWER") {
+      const c = this.cfg;
+      const straightest = 180 - this.rep.maxElbowInLower;
+      this.finishRep(this.lastT, this.lastView, judge(PULLUP_FAULTS.noLockout, straightest, c.lockoutElbowFlexion, c.lockoutBand, true));
+      this.phase = "HANG";
+    } else if (this.phase === "TOP") {
+      this.finishRep(this.lastT, this.lastView, uncertain(PULLUP_FAULTS.noLockout, "low_quality"));
+      this.phase = "HANG";
+    }
     this.resolveLockout();
     return this.history;
   }
@@ -155,6 +171,8 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     this.history = [];
     this.flash = null;
     this.pending = null;
+    this.setupHangFrames = 0;
+    this.hangMaxElbow = 0;
     this.rep = this.newRep(0);
     this.tracker.reset();
     this.viewTracker.reset();
@@ -201,6 +219,8 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
 
     // ---- measurements -------------------------------------------------------
     const view = this.viewTracker.update(frame);
+    this.lastT = t;
+    this.lastView = view;
     const elbowOf = (s: Side) => jointAngle(w[SIDE[s].shoulder], w[SIDE[s].elbow], w[SIDE[s].wrist]);
     const elbowL = leftOk ? elbowOf("left") : NaN;
     const elbowR = rightOk ? elbowOf("right") : NaN;
@@ -239,10 +259,17 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
 
     switch (this.phase) {
       case "SETUP":
-        if (hanging && elbow >= this.cfg.hangAngle) this.phase = "HANG";
+        // Counting must not hinge on a form threshold: a set filmed from mid-hang, or a pose
+        // model that under-reads straight arms (MediaPipe often tops out near 150°), still starts.
+        // How straight the arms got is judged separately (lockout verdict).
+        this.setupHangFrames = hanging ? this.setupHangFrames + 1 : 0;
+        this.hangMaxElbow = hanging ? Math.max(this.hangMaxElbow, elbow) : 0;
+        if (this.setupHangFrames >= this.common.faultMinFrames) this.phase = "HANG";
         break;
       case "HANG":
-        if (elbow < this.cfg.pullStartAngle) {
+        this.hangMaxElbow = Math.max(this.hangMaxElbow, elbow);
+        // A pull starts once the elbows bend clearly from this hang, whatever angle it reads as.
+        if (elbow < Math.min(this.cfg.pullStartAngle, this.hangMaxElbow - this.cfg.pullStartDrop)) {
           lockoutResolved = this.resolveLockout();
           startRep();
         }
@@ -274,6 +301,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
             frames: 0,
           };
           this.phase = "HANG";
+          this.hangMaxElbow = elbow;
         } else if (elbow < this.rep.maxElbowInLower - this.cfg.reboundDeg) {
           // Started the next pull without straightening the arms.
           const lockout = judge(
@@ -362,7 +390,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
         reachedTop: r.reachedTop,
         hipSwing: round(hipSwing, 2),
         hipAngle: round(hipAngle),
-        viewRatio: round(this.viewTracker.ratio, 2),
+        viewYaw: round(this.viewTracker.yaw),
         wristVis: round(wristVis, 2),
         lockoutPending: this.pending !== null,
       },
