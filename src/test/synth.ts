@@ -1,0 +1,132 @@
+/**
+ * Synthetic pose builders for unit tests. Coordinates are "world" meters,
+ * y-down, like MediaPipe. Image coords are a simple orthographic projection.
+ */
+import { LANDMARK_COUNT, LM } from "../pose/landmarks";
+import type { Landmark, PoseFrame } from "../pose/types";
+
+type V3 = [number, number, number];
+const DEG = Math.PI / 180;
+
+export interface Projection {
+  cx: number;
+  cy: number;
+  scale: number;
+}
+
+export function buildFrame(points: Partial<Record<number, V3>>, t: number, proj: Projection, vis: Partial<Record<number, number>> = {}): PoseFrame {
+  const world: Landmark[] = [];
+  const image: Landmark[] = [];
+  for (let i = 0; i < LANDMARK_COUNT; i++) {
+    const [x, y, z] = points[i] ?? [0, 0, 0];
+    const visibility = vis[i] ?? (points[i] ? 0.99 : 0.1);
+    world.push({ x, y, z, visibility });
+    image.push({ x: proj.cx + x * proj.scale, y: proj.cy + y * proj.scale, z, visibility });
+  }
+  return { world, image, timestamp: t, aspect: 1 };
+}
+
+const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+
+// ---------------------------------------------------------------------------
+// Squat
+// ---------------------------------------------------------------------------
+export interface SquatPose {
+  knee: number; // knee angle, degrees
+  lean?: number; // torso lean from vertical
+  view?: "side" | "front";
+  valgus?: number; // front view: how far (m) each knee moves toward the midline
+  heelLift?: number; // m the heel is raised
+}
+
+export function squatFrame(p: SquatPose, t: number): PoseFrame {
+  const L = 0.45, T = 0.5;
+  const a = ((180 - p.knee) / 2) * DEG;
+  const lean = (p.lean ?? 15) * DEG;
+  const pts: Partial<Record<number, V3>> = {};
+  const front = p.view === "front";
+
+  for (const side of [1, -1]) {
+    const isLeft = side === 1;
+    const ankle: V3 = front ? [0.2 * side, 0, 0] : [0, 0, 0.1 * side];
+    // Flexion goes along +x in side view, toward the camera (-z) in front view.
+    const fwd = (d: number): V3 => (front ? [0, 0, -d] : [d, 0, 0]);
+    const knee = add(add(ankle, fwd(L * Math.sin(a))), [front ? -(p.valgus ?? 0) * side : 0, -L * Math.cos(a), 0]);
+    const hip = add(add(knee, fwd(-L * Math.sin(a))), [front ? (p.valgus ?? 0) * side : 0, -L * Math.cos(a), 0]);
+    const heel = add(ankle, add(fwd(-0.06), [0, 0.05 - (p.heelLift ?? 0), 0]));
+    const foot = add(ankle, add(fwd(0.15), [0, 0.06, 0]));
+    const shoulder = add(hip, add(fwd(T * Math.sin(lean)), [0, -T * Math.cos(lean), 0]));
+    const elbow = add(shoulder, fwd(0.25));
+    const wrist = add(elbow, fwd(0.25));
+    pts[isLeft ? LM.LEFT_ANKLE : LM.RIGHT_ANKLE] = ankle;
+    pts[isLeft ? LM.LEFT_KNEE : LM.RIGHT_KNEE] = knee;
+    pts[isLeft ? LM.LEFT_HIP : LM.RIGHT_HIP] = hip;
+    pts[isLeft ? LM.LEFT_HEEL : LM.RIGHT_HEEL] = heel;
+    pts[isLeft ? LM.LEFT_FOOT_INDEX : LM.RIGHT_FOOT_INDEX] = foot;
+    pts[isLeft ? LM.LEFT_SHOULDER : LM.RIGHT_SHOULDER] = shoulder;
+    pts[isLeft ? LM.LEFT_ELBOW : LM.RIGHT_ELBOW] = elbow;
+    pts[isLeft ? LM.LEFT_WRIST : LM.RIGHT_WRIST] = wrist;
+  }
+  // Front view: shoulders are hip-width apart in x; side view: they overlap in x.
+  const sh = pts[LM.LEFT_SHOULDER]!;
+  pts[LM.NOSE] = add(front ? [0, sh[1], sh[2]] : sh, [front ? 0 : 0.08, -0.25, 0]);
+  return buildFrame(pts, t, { cx: 0.5, cy: 0.9, scale: 0.4 });
+}
+
+// ---------------------------------------------------------------------------
+// Pull-up (front view)
+// ---------------------------------------------------------------------------
+export interface PullupPose {
+  elbow: number; // both elbows unless elbowR given
+  elbowR?: number;
+  hipX?: number; // horizontal hip offset (m) — swinging
+  kneeRaise?: number; // degrees the thighs are raised forward
+}
+
+export function pullupFrame(p: PullupPose, t: number): PoseFrame {
+  const F = 0.28, U = 0.28, BAR = -0.8;
+  const pts: Partial<Record<number, V3>> = {};
+  const shoulders: V3[] = [];
+  for (const side of [1, -1]) {
+    const isLeft = side === 1;
+    const theta = (isLeft ? p.elbow : (p.elbowR ?? p.elbow)) * DEG;
+    const wrist: V3 = [0.4 * side, BAR, 0];
+    const elbow = add(wrist, [0, F, 0]);
+    const shoulder = add(elbow, [-U * Math.sin(theta) * side, -U * Math.cos(theta), 0]);
+    shoulders.push(shoulder);
+    pts[isLeft ? LM.LEFT_WRIST : LM.RIGHT_WRIST] = wrist;
+    pts[isLeft ? LM.LEFT_ELBOW : LM.RIGHT_ELBOW] = elbow;
+    pts[isLeft ? LM.LEFT_SHOULDER : LM.RIGHT_SHOULDER] = shoulder;
+  }
+  const shY = (shoulders[0][1] + shoulders[1][1]) / 2;
+  const k = (p.kneeRaise ?? 0) * DEG;
+  for (const side of [1, -1]) {
+    const isLeft = side === 1;
+    const hip: V3 = [0.12 * side + (p.hipX ?? 0), shY + 0.5, 0];
+    const knee = add(hip, [0, 0.45 * Math.cos(k), -0.45 * Math.sin(k)]);
+    pts[isLeft ? LM.LEFT_HIP : LM.RIGHT_HIP] = hip;
+    pts[isLeft ? LM.LEFT_KNEE : LM.RIGHT_KNEE] = knee;
+  }
+  pts[LM.NOSE] = [0, shY - 0.22, 0];
+  pts[LM.MOUTH_LEFT] = [0.03, shY - 0.18, 0];
+  pts[LM.MOUTH_RIGHT] = [-0.03, shY - 0.18, 0];
+  pts[LM.LEFT_EAR] = [0.07, shY - 0.21, 0];
+  pts[LM.RIGHT_EAR] = [-0.07, shY - 0.21, 0];
+  return buildFrame(pts, t, { cx: 0.5, cy: 0.5, scale: 0.4 });
+}
+
+/** Linear ramp of values from a to b (inclusive) with roughly `step` spacing. */
+export function ramp(a: number, b: number, step = 5): number[] {
+  const n = Math.max(1, Math.round(Math.abs(b - a) / step));
+  return Array.from({ length: n + 1 }, (_, i) => a + ((b - a) * i) / n);
+}
+
+/** Keyframes → dense sequence, e.g. [175, 85, 175]. */
+export function path(keys: number[], step = 5): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < keys.length - 1; i++) {
+    const seg = ramp(keys[i], keys[i + 1], step);
+    out.push(...(i === 0 ? seg : seg.slice(1)));
+  }
+  return out;
+}

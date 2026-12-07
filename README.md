@@ -1,0 +1,72 @@
+# FormMaxx · Form Tracking Lab
+
+A web test environment for **gym exercise form tracking** based on body joints (pose estimation).
+v1 supports **Squat** and **Pull-up**, with input from a **webcam** or an **uploaded video**.
+
+Features:
+
+- Realtime skeleton + joint angles (3D, computed from world landmarks)
+- Rep counting + movement phases (state machine with hysteresis)
+- Form-fault warnings (live + summary per rep), with partial reps counted separately
+- Uploaded video playback controls: play/pause, step frame by frame, 0.25×/0.5×/1× speed, loop
+- Debug panel with raw values for threshold tuning
+
+## Running it
+
+Requires Node 20+.
+
+```bash
+npm install
+npm run dev        # http://localhost:5173
+npm run test       # unit tests for geometry + analyzers
+npm run build      # typecheck + production build
+```
+
+The webcam needs `localhost` or HTTPS. The model (~30 MB for heavy) is downloaded from Google Storage on first run.
+
+## Technology
+
+| Layer | Choice |
+| --- | --- |
+| Pose engine | **MediaPipe Pose Landmarker (BlazePose)** via `@mediapipe/tasks-vision`: 33 landmarks + 3D world coordinates (meters), runs in the browser on WebGL/GPU, with lite/full/heavy variants |
+| Smoothing | One Euro Filter (removes jitter, adds little latency) |
+| UI | React 19 + TypeScript + Vite + Tailwind CSS v4 |
+| Test | Vitest + synthetic landmark sequences |
+
+### Alternatives considered
+
+| Technology | Strengths | Weaknesses for this project |
+| --- | --- | --- |
+| **MediaPipe BlazePose** ✅ | 33 points (heels and toes included), has 3D world landmarks, free, runs on web/Android/iOS | Single person; accuracy drops when the body faces the camera fully side-on |
+| TensorFlow.js MoveNet (Thunder/Lightning) | Very fast, stable for fast movement | Only 17 points (no heels/toes), no 3D |
+| RTMPose / RTMW (MMPose) via ONNX Runtime Web | High accuracy on COCO benchmarks, has a whole-body variant | Heavier, complex to set up on the web, no ready-made 3D |
+| YOLO11-pose (Ultralytics) | Multi-person, good server-side | 17 points, AGPL license, needs a server/GPU |
+| Apple Vision 3D body pose / ML Kit Pose | Native on mobile, well optimized | Platform-locked, can't be used on the web |
+| Commercial SDKs (QuickPose, Kemtai, Sency…) | Exercise logic built in | Paid, can't customize the logic |
+
+The pose engine sits behind the `PoseEngine` interface (`src/pose/PoseEngine.ts`), so you can swap in another engine without touching the exercise logic.
+
+## Code structure
+
+```
+src/
+  pose/        PoseEngine interface, MediaPipe implementation, landmark indices
+  geometry/    joint angles, One Euro smoothing
+  exercises/   pure-TS analyzers (squat, pullup), config.ts = all thresholds
+  hooks/       video source (webcam/file), pose loop (rAF -> detect -> analyze -> draw)
+  components/  VideoStage, panels, skeleton drawing
+  test/        synthetic landmark generator for tests
+```
+
+`src/exercises` does not import React or MediaPipe, so it can be reused as-is in a later mobile app or backend.
+
+## Tuning thresholds
+
+All thresholds live in [`src/exercises/config.ts`](src/exercises/config.ts) (knee depth angle, maximum torso lean, valgus ratio, lockout angle, swing/kip, …).
+Open the **Debug** panel in the app to see the raw values while tuning, then run `npm run test` to make sure the logic is still correct.
+
+## Camera tips
+
+- **Squat:** camera at hip height, **side-on 45–90°**, to measure depth and torso lean. Film **head-on** to check knee valgus.
+- **Pull-up:** **head-on or from behind**, with the bar, both arms and the hips in frame. Film from the side to check swing/kip.
+- Fit the whole body in frame, use enough light, and avoid loose clothing that hides the joints.

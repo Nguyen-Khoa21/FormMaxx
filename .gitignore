@@ -1,0 +1,11 @@
+node_modules
+dist
+*.local
+.env
+.env.*
+.DS_Store
+coverage
+.vite
+# local test clips
+samples/*.mp4
+samples/*.mov

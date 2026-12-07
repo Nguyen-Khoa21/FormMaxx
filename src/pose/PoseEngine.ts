@@ -1,0 +1,16 @@
+import type { PoseFrame } from "./types";
+
+/**
+ * Anything that turns a video frame into body landmarks.
+ * MediaPipe is the first implementation; MoveNet / RTMPose / a native mobile
+ * SDK can be added later behind the same interface.
+ */
+export interface PoseEngine {
+  readonly name: string;
+  /** Which compute backend ended up being used (e.g. "GPU", "CPU"). */
+  readonly backend: string;
+  init(): Promise<void>;
+  /** `timestampMs` must strictly increase between calls. */
+  detect(source: HTMLVideoElement, timestampMs: number): PoseFrame | null;
+  dispose(): void;
+}
