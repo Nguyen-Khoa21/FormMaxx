@@ -10,7 +10,11 @@ export interface PoseEngine {
   /** Which compute backend ended up being used (e.g. "GPU", "CPU"). */
   readonly backend: string;
   init(): Promise<void>;
-  /** `timestampMs` is stored on the returned frame (e.g. media time of the frame). */
-  detect(source: HTMLVideoElement, timestampMs: number): PoseFrame | null;
+  /**
+   * Every person found in the frame (empty = nobody). Order carries no meaning:
+   * picking out the athlete is done later over the whole clip (selectSubject).
+   * `timestampMs` is stored on the returned frames (e.g. media time of the frame).
+   */
+  detect(source: HTMLVideoElement, timestampMs: number): PoseFrame[];
   dispose(): void;
 }

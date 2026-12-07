@@ -1,10 +1,13 @@
 import type { PoseEngine } from "./PoseEngine";
 import type { PoseFrame } from "./types";
 
-/** Pose for every frame of an uploaded clip. */
+/** Poses for every frame of an uploaded clip. */
 export interface PoseClip {
-  /** One entry per video frame; null = no person found in that frame. */
-  frames: (PoseFrame | null)[];
+  /**
+   * One entry per video frame: every person found in it (empty = nobody).
+   * Which one is the athlete is decided over the whole clip by `selectSubject`.
+   */
+  candidates: PoseFrame[][];
   frameDurationMs: number;
   fps: number;
   durationMs: number;
@@ -96,21 +99,21 @@ export async function extractPoseSequence(
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
   const duration = v.duration;
   const total = Math.max(1, Math.floor(duration / frameDur + 1e-6));
-  const frames: (PoseFrame | null)[] = [];
+  const candidates: PoseFrame[][] = [];
 
   for (let i = 0; i < total; i++) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     // Middle of the frame interval, so rounding never lands on the neighbour.
     const t = Math.min((i + 0.5) * frameDur, Math.max(0, duration - frameDur / 4));
     await seek(v, t, signal);
-    frames.push(engine.detect(v, t * 1000));
+    candidates.push(engine.detect(v, t * 1000));
     onProgress?.({ done: i + 1, total });
   }
 
   // Park on the middle of the first frame, so frame steps land on frame centres too.
   await seek(v, frameDur / 2, signal);
   return {
-    frames,
+    candidates,
     frameDurationMs: frameDur * 1000,
     fps: 1 / frameDur,
     durationMs: duration * 1000,

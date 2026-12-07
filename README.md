@@ -10,6 +10,7 @@ Features:
 - Rep counting + movement phases (state machine with hysteresis)
 - Per-rep verdicts for every fault: pass / fail / uncertain (near threshold, joints hidden) / not applicable (wrong camera view or mode)
 - Review controls: play/pause, step one real frame, 0.25×/0.5×/1× speed, loop; click a rep in the history to jump to it
+- Other people in the frame (someone walking past, a spotter) are ignored: the app follows the athlete over the whole clip, draws everyone else in grey, and frames where the athlete is hidden are skipped. A rep that was largely hidden gets "uncertain" instead of "fail". If it picks the wrong person, click on the athlete in the video
 - Debug panel with raw values for threshold tuning
 
 ## Running it
@@ -23,13 +24,13 @@ npm run test       # unit tests for geometry + analyzers
 npm run build      # typecheck + production build
 ```
 
-Analysis is slower than real time (every frame is decoded and run through the model). The model (~30 MB for heavy) is downloaded from Google Storage on first run.
+Analysis is slower than real time (every frame is decoded and run through the model). The model (BlazePose Heavy, ~30 MB) is downloaded from Google Storage on first run.
 
 ## Technology
 
 | Layer | Choice |
 | --- | --- |
-| Pose engine | **MediaPipe Pose Landmarker (BlazePose)** via `@mediapipe/tasks-vision`: 33 landmarks + 3D world coordinates (meters), runs in the browser on WebGL/GPU, with lite/full/heavy variants |
+| Pose engine | **MediaPipe Pose Landmarker (BlazePose)** via `@mediapipe/tasks-vision`: 33 landmarks + 3D world coordinates (meters), runs in the browser on WebGL/GPU. Only the Heavy (most accurate) variant is used, detecting up to 3 people per frame |
 | UI | React 19 + TypeScript + Vite + Tailwind CSS v4 |
 | Test | Vitest + synthetic landmark sequences |
 
@@ -37,7 +38,7 @@ Analysis is slower than real time (every frame is decoded and run through the mo
 
 | Technology | Strengths | Weaknesses for this project |
 | --- | --- | --- |
-| **MediaPipe BlazePose** ✅ | 33 points (heels and toes included), has 3D world landmarks, free, runs on web/Android/iOS | Single person; accuracy drops when the body faces the camera fully side-on |
+| **MediaPipe BlazePose** ✅ | 33 points (heels and toes included), has 3D world landmarks, free, runs on web/Android/iOS | No identity across frames when several people are seen (FormMaxx tracks them itself); accuracy drops when the body faces the camera fully side-on |
 | TensorFlow.js MoveNet (Thunder/Lightning) | Very fast, stable for fast movement | Only 17 points (no heels/toes), no 3D |
 | RTMPose / RTMW (MMPose) via ONNX Runtime Web | High accuracy on COCO benchmarks, has a whole-body variant | Heavier, complex to set up on the web, no ready-made 3D |
 | YOLO11-pose (Ultralytics) | Multi-person, good server-side | 17 points, AGPL license, needs a server/GPU |

@@ -22,6 +22,18 @@ const side = () => ({ view: "side" as const });
 /** Dead hang long enough to judge lockout. */
 const hang = (n = 30) => Array<number>(n).fill(175);
 
+/** Elbow angles where `null` = the athlete is hidden by someone passing in front (`hidden: false` = just not detected). */
+function runHidden(elbows: (number | null)[], hidden = true) {
+  const a = new PullupAnalyzer();
+  let last: AnalysisResult | null = null;
+  elbows.forEach((elbow, i) => {
+    last = a.update(elbow === null ? null : pullupFrame({ elbow }, i * 33), { hidden });
+  });
+  return last! as AnalysisResult;
+}
+/** One rep with the frames where the elbow is below `below` hidden. */
+const hideBelow = (keys: number[], below: number) => [...hang(10), ...path(keys)].map((e) => (e < below ? null : e));
+
 describe("PullupAnalyzer", () => {
   it("counts a strict rep from dead hang to chin over bar", () => {
     const { result, phases } = run(path([175, 45, 175]));
@@ -139,5 +151,49 @@ describe("PullupAnalyzer", () => {
     const { result } = run([90, 90, 90]);
     expect(result.phase).toBe("SETUP");
     expect(result.reps).toBe(0);
+  });
+
+  describe("someone passes in front during a rep", () => {
+    it("top hidden: the rep still counts, chin over bar is uncertain (not a fault)", () => {
+      const result = runHidden(hideBelow([175, 45, 175], 95));
+      expect(result.reps).toBe(1);
+      expect(result.partialReps).toBe(0);
+      const chin = result.history[0].verdicts.find((v) => v.fault.id === PULLUP_FAULTS.chinNotOver.id)!;
+      expect(chin.status).toBe("uncertain");
+      expect(chin.reason).toBe("occluded");
+      expect(result.history[0].faults.map((f) => f.id)).not.toContain(PULLUP_FAULTS.chinNotOver.id);
+      expect(result.history[0].metrics.topHidden).toBe(1);
+    });
+
+    it("pull started while hidden, seen only while lowering: still counts", () => {
+      const frames = [...hang(10), ...path([175, 45, 175])];
+      const firstSeen = frames.findIndex((e, i) => i > 10 && e >= 100 && frames[i + 1] > e);
+      const result = runHidden(frames.map((e, i) => (i >= 10 && i < firstSeen ? null : e)));
+      expect(result.reps).toBe(1);
+      expect(result.history[0].startMs).toBeLessThan(firstSeen * 33);
+    });
+
+    it("hidden while the arms were barely bent: stays a partial rep", () => {
+      const result = runHidden(hideBelow([175, 90, 175], 125));
+      expect(result.reps).toBe(0);
+      expect(result.partialReps).toBe(1);
+    });
+
+    it("top missing for another reason (not someone in front): stays a partial rep", () => {
+      const result = runHidden(hideBelow([175, 45, 175], 95), false);
+      expect(result.reps).toBe(0);
+      expect(result.partialReps).toBe(1);
+    });
+
+    it("hidden during the dead hang: no rep", () => {
+      const result = runHidden([...hang(10), null, null, null, null, ...hang(10)]);
+      expect(result.reps + result.partialReps).toBe(0);
+    });
+
+    it("hidden only on the way up, top seen: judged normally", () => {
+      const result = runHidden([...hang(10), ...path([175, 45, 175])].map((e, i) => (i >= 14 && i < 18 ? null : e)));
+      expect(result.reps).toBe(1);
+      expect(status(result, PULLUP_FAULTS.chinNotOver.id)).toBe("pass");
+    });
   });
 });

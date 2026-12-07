@@ -24,6 +24,17 @@ const status = (r: AnalysisResult, id: string, rep = 0): VerdictStatus | undefin
 /** Stand still at the top for a while (long enough to judge lockout). */
 const hold = (n = 30) => Array<number>(n).fill(175);
 
+/** Knee angles where `null` = the athlete is hidden by someone passing in front. */
+function runHidden(knees: (number | null)[], hidden = true) {
+  const a = new SquatAnalyzer();
+  let last: AnalysisResult | null = null;
+  knees.forEach((knee, i) => {
+    last = a.update(knee === null ? null : squatFrame({ knee }, i * 33), { hidden });
+  });
+  return last! as AnalysisResult;
+}
+const hideBelow = (keys: number[], below: number) => [...hold(10), ...path(keys)].map((k) => (k < below ? null : k));
+
 describe("SquatAnalyzer", () => {
   it("counts a clean deep squat (hip below knee) with no faults", () => {
     const { result, phases } = run(path([175, 40, 175]));
@@ -177,5 +188,43 @@ describe("SquatAnalyzer", () => {
     const r = a.update(squatFrame({ knee: 175 }, 9999));
     expect(r.reps).toBe(0);
     expect(r.history).toEqual([]);
+  });
+
+  describe("someone passes in front during a rep", () => {
+    it("bottom hidden: the rep still counts, depth is uncertain (not a fault)", () => {
+      const result = runHidden(hideBelow([175, 40, 175], 135));
+      expect(result.reps).toBe(1);
+      const depth = result.history[0].verdicts.find((v) => v.fault.id === SQUAT_FAULTS.shallow.id)!;
+      expect(depth.status).toBe("uncertain");
+      expect(depth.reason).toBe("occluded");
+      expect(result.history[0].metrics.bottomHidden).toBe(1);
+    });
+
+    it("bottom hidden after a seen deep-ish descent: counted, shallow not blamed", () => {
+      const result = runHidden(hideBelow([175, 40, 175], 105));
+      expect(result.reps).toBe(1);
+      expect(faultIds(result)).not.toContain(SQUAT_FAULTS.shallow.id);
+    });
+
+    it("hidden while barely bent: stays a partial rep", () => {
+      const result = runHidden([...hold(10), 170, 160, 150, 143, null, null, null, 143, 150, 160, 170, 175]);
+      expect(result.reps).toBe(0);
+      expect(result.partialReps).toBe(1);
+    });
+
+    it("the whole rep hidden (from standing to standing): nothing to count", () => {
+      const result = runHidden(hideBelow([175, 40, 175], 150));
+      expect(result.reps + result.partialReps).toBe(0);
+    });
+
+    it("bottom missing for another reason: stays a partial rep", () => {
+      const result = runHidden(hideBelow([175, 40, 175], 135), false);
+      expect(result.reps).toBe(0);
+    });
+
+    it("hidden while standing: no rep", () => {
+      const result = runHidden([...hold(10), null, null, null, ...hold(10)]);
+      expect(result.reps + result.partialReps).toBe(0);
+    });
   });
 });

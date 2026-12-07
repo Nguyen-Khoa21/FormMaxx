@@ -197,3 +197,65 @@ export class ViewTracker {
     this.current = null;
   }
 }
+
+/**
+ * Someone passing in front can hide the athlete exactly at a rep's turning
+ * point (top of a pull-up, bottom of a squat). Keeps track of stretches where
+ * the athlete was hidden, and whether the rep's most extreme value seen (lower =
+ * more extreme, e.g. the smallest elbow angle) sits right next to one: then the
+ * real turning point may have happened while hidden, so the rep still counts
+ * and what depends on the turning point is "uncertain" rather than a fault.
+ */
+export class HiddenTurn {
+  /** Time of the last frame seen before the hidden stretch we are in, if any. */
+  private gapSince: number | null = null;
+  private lastT = 0;
+  private lastValue = NaN;
+  private extreme = Infinity;
+  /** In the first frame after a hidden stretch: when that stretch began (last time seen before it). */
+  resumedFrom: number | null = null;
+  /** The current rep's most extreme value so far is right next to a hidden stretch. */
+  atGap = false;
+
+  /** A frame where the athlete is hidden. `inRep`: a rep is under way. */
+  hide(inRep: boolean) {
+    if (this.gapSince !== null) return;
+    this.gapSince = this.lastT;
+    if (inRep && this.lastValue <= this.extreme) this.atGap = true;
+  }
+
+  /** A frame where the athlete is seen: call before the rep state machine. */
+  see(t: number) {
+    this.resumedFrom = this.gapSince;
+    this.gapSince = null;
+    this.lastT = t;
+    this.lastValue = NaN;
+  }
+
+  /** A new rep starts: forget the previous one's extreme. */
+  newRep() {
+    this.extreme = Infinity;
+    this.atGap = false;
+  }
+
+  /** The rep's measurement in this frame (only while a rep is under way). */
+  push(value: number) {
+    if (value < this.extreme) {
+      this.extreme = value;
+      this.atGap = this.resumedFrom !== null;
+    }
+    this.lastValue = value;
+  }
+
+  reset() {
+    this.gapSince = null;
+    this.lastT = 0;
+    this.lastValue = NaN;
+    this.resumedFrom = null;
+    this.newRep();
+  }
+}
+
+/** A verdict about the rep's turning point, when that point may have been hidden. */
+export const hiddenTurnVerdict = (v: FaultVerdict): FaultVerdict =>
+  v.status === "pass" ? v : uncertain(v.fault, "occluded", v.measured);

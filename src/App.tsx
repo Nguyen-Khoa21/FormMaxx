@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { drawPose } from "./components/drawPose";
 import { PlaybackControls } from "./components/PlaybackControls";
 import { AnglesPanel, DebugPanel, FaultPanel, HistoryPanel, RepPanel } from "./components/Panels";
+import { PasserByNotice } from "./components/PasserByNotice";
 import { Button, Card, Segmented } from "./components/ui";
 import { VideoStage } from "./components/VideoStage";
 import { DEFAULT_OPTIONS, EXERCISES, type BarPosition, type ExerciseId, type PullupMode } from "./exercises";
@@ -10,32 +11,56 @@ import type { AnalysisResult } from "./exercises/types";
 import { useClipAnalysis, usePlayhead } from "./hooks/useClipAnalysis";
 import { usePoseEngine } from "./hooks/usePoseEngine";
 import { useVideoSource } from "./hooks/useVideoSource";
-import type { ModelVariant } from "./pose/types";
+import { otherPeopleRanges, selectSubject, type SubjectPick } from "./pose/selectSubject";
 
 export default function App() {
   const [exerciseId, setExerciseId] = useState<ExerciseId>("squat");
-  const [variant, setVariant] = useState<ModelVariant>("heavy");
   const [barPosition, setBarPosition] = useState<BarPosition>(DEFAULT_OPTIONS.barPosition);
   const [pullupMode, setPullupMode] = useState<PullupMode>(DEFAULT_OPTIONS.pullupMode);
 
   const exercise = EXERCISES[exerciseId];
-  const engineState = usePoseEngine(variant);
+  const engineState = usePoseEngine();
   const source = useVideoSource();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
-  // 1) Pose for every frame — once per file and model variant.
+  // 1) Everyone the model sees, in every frame — once per file.
   const clipState = useClipAnalysis(source.videoRef, engineState.engine, source.fileId, source.hasFile);
   const clip = clipState.status === "done" ? clipState.clip : null;
 
-  // 2) Exercise analysis over the stored frames — cheap, re-runs when exercise/options change.
+  // 2) Who is the athlete (ignores passers-by, flags frames where they hide the athlete).
+  //    The user can click on a person to override the automatic choice.
+  const [pick, setPick] = useState<SubjectPick | null>(null);
+  useEffect(() => setPick(null), [source.fileId]);
+  const tracked = useMemo(() => (clip ? selectSubject(clip.candidates, { pick }) : null), [clip, pick]);
+
+  // 3) Exercise analysis over the athlete's frames — cheap, re-runs when exercise/options change.
   const analysis = useMemo(
-    () => (clip ? analyzeClip(exercise.create({ barPosition, pullupMode }), clip.frames) : null),
-    [clip, exercise, barPosition, pullupMode],
+    () =>
+      clip && tracked
+        ? analyzeClip(exercise.create({ barPosition, pullupMode }), tracked.subject, {
+            flags: tracked.occluded,
+            timeOf: (i) => (i + 0.5) * clip.frameDurationMs, // frame centres, same clock as the poses
+          })
+        : null,
+    [clip, tracked, exercise, barPosition, pullupMode],
   );
 
-  // 3) Review: show the frame under the playhead.
+  // When other people were in the video, joined if less than half a second apart.
+  const passerBy = useMemo(
+    () => (clip && tracked ? otherPeopleRanges(tracked, Math.round(500 / clip.frameDurationMs)) : []),
+    [clip, tracked],
+  );
+  const seek = (ms: number) => {
+    const v = source.videoRef.current;
+    if (!v) return;
+    v.pause();
+    v.currentTime = ms / 1000;
+  };
+
+  // 4) Review: show the frame under the playhead.
   const frameIndex = usePlayhead(source.videoRef, clip);
+  const occluded = tracked?.occluded[frameIndex] ?? false;
   const current: AnalysisResult | null = analysis?.perFrame[frameIndex] ?? null;
   const summary: AnalysisResult | null =
     analysis && current ? { ...current, reps: analysis.reps, partialReps: analysis.partialReps, history: analysis.history } : null;
@@ -49,12 +74,12 @@ export default function App() {
     const canvas = canvasRef.current;
     const video = source.videoRef.current;
     if (!canvas || !video) return;
-    if (!clip || !current) {
+    if (!tracked || !current) {
       canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
       return;
     }
-    drawPose(canvas, video, clip.frames[frameIndex], current);
-  }, [clip, current, frameIndex, source.videoRef]);
+    drawPose(canvas, video, tracked.subject[frameIndex], current, tracked.others[frameIndex]);
+  }, [tracked, current, frameIndex, source.videoRef]);
 
   return (
     <div className="min-h-full">
@@ -70,16 +95,6 @@ export default function App() {
           </div>
           <div className="ml-auto flex flex-wrap items-center gap-3">
             <EngineBadge state={engineState} />
-            <Segmented
-              size="sm"
-              value={variant}
-              onChange={setVariant}
-              options={[
-                { value: "lite", label: "Lite" },
-                { value: "full", label: "Full" },
-                { value: "heavy", label: "Heavy" },
-              ]}
-            />
           </div>
         </div>
       </header>
@@ -147,9 +162,23 @@ export default function App() {
             exercise={exercise}
             engineReady={engineState.status === "ready"}
             onDropFile={source.loadFile}
+            people={tracked?.people ?? 0}
+            occluded={occluded}
+            onPickSubject={(x, y) => setPick({ frame: frameIndex, x, y })}
           />
 
           {clip && <PlaybackControls videoRef={source.videoRef} frameDurationMs={clip.frameDurationMs} />}
+          {clip && tracked && analysis && (
+            <PasserByNotice
+              ranges={passerBy}
+              frameDurationMs={clip.frameDurationMs}
+              totalFrames={clip.candidates.length}
+              occludedFrames={tracked.occluded.filter(Boolean).length}
+              uncertainReps={analysis.history.filter((r) => r.metrics.occludedPct !== undefined).length}
+              hiddenTurnReps={analysis.history.filter((r) => r.metrics.topHidden || r.metrics.bottomHidden).length}
+              onSeek={seek}
+            />
+          )}
           {source.hasFile && <p className="truncate text-xs text-zinc-500">{source.fileName}</p>}
 
           <Card title={`Góc quay cho ${exercise.name}`}>
@@ -164,20 +193,17 @@ export default function App() {
           <HistoryPanel
             result={summary}
             activeRep={activeRep}
-            onSelect={(r) => {
-              const v = source.videoRef.current;
-              if (!v || !clip) return;
-              v.pause();
-              v.currentTime = r.startMs / 1000; // frame timestamps are frame centres
-            }}
+            onSelect={(r) => seek(r.startMs)} // frame timestamps are frame centres
           />
           <DebugPanel
             result={current}
             info={{
               backend: engineState.engine?.backend ?? "—",
-              frame: clip ? `${frameIndex + 1} / ${clip.frames.length}` : "—",
+              frame: clip ? `${frameIndex + 1} / ${clip.candidates.length}` : "—",
               fps: clip ? clip.fps.toFixed(2) : "—",
-              detected: clip ? `${Math.round((clip.frames.filter(Boolean).length / clip.frames.length) * 100)}%` : "—",
+              detected: tracked ? pct(tracked.subject.filter(Boolean).length, tracked.subject.length) : "—",
+              occluded: tracked ? pct(tracked.occluded.filter(Boolean).length, tracked.occluded.length) : "—",
+              people: tracked ? String(tracked.people) : "—",
             }}
           />
         </aside>
@@ -185,6 +211,8 @@ export default function App() {
     </div>
   );
 }
+
+const pct = (part: number, total: number) => `${total ? Math.round((part / total) * 100) : 0}%`;
 
 function EngineBadge({ state }: { state: ReturnType<typeof usePoseEngine> }) {
   const map = {
