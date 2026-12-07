@@ -12,6 +12,51 @@ export const COMMON_CONFIG = {
   historyLimit: 50,
 };
 
+/**
+ * Picking the athlete out of everyone the model sees (passers-by, spotters).
+ * Distances are in torso lengths (mid-shoulder → mid-hip in the image), so they
+ * don't depend on how far the person stands from the camera.
+ */
+export const TRACKING_CONFIG = {
+  /** Max frame-to-frame jump (torso lengths + log size change) to stay the same person. */
+  matchMaxCost: 0.8,
+  /** Extra allowed jump per second the person was not detected. */
+  matchCostPerSecondGap: 0.7,
+  /** A person missing longer than this starts a new track... */
+  maxGapMs: 1000,
+  /** ...which is joined back to the athlete if it reappears this close to where they were. */
+  stitchMaxCost: 1.2,
+  /** Horizontal travel (torso lengths) a lifter normally has; beyond it the person is walking. */
+  maxHorizontalDrift: 1.0,
+  /** Another person covering this share of the athlete's box hides the athlete. */
+  occlusionOverlap: 0.3,
+  /** ...but only if they are at least this big relative to the athlete (= not standing behind them). */
+  occluderMinSizeRatio: 0.9,
+  /** Someone walking past within this distance (torso lengths) of the athlete's box already distorts the athlete's pose. */
+  passerByMargin: 0.25,
+  /** The athlete missing within this long (ms) of someone else being seen counts as hidden, not just "not found". */
+  passerByNearMs: 500,
+  /** Up-and-down hip movement (torso lengths) counts towards being the athlete, up to this much. */
+  maxActivityBonus: 1,
+  /** Tracks shorter than this are model noise, not people. */
+  minTrackFrames: 3,
+  /** A rep with this share of hidden frames gets "uncertain" instead of "fail" verdicts. */
+  occludedRepShare: 0.2,
+  /**
+   * Someone right in front of the athlete can get merged into the athlete's pose
+   * (e.g. arms from one person, shoulders from the other). Left/right are checked
+   * only when the athlete's shoulders (or hips) are normally at least this far
+   * apart sideways (torso lengths) — not in a side view, where they overlap...
+   */
+  minSideWidth: 0.3,
+  /** ...and a frame whose left/right are reversed by more than this share of the usual width is mixed up. */
+  swappedSideShare: 0.25,
+  /** "Usual" = median over the frames within this long (ms) before and after, so turning around is not a swap. */
+  mixedUpWindowMs: 500,
+  /** Mixed-up frames come in bursts: frames between two of them less than this far apart (ms) aren't trusted either. */
+  mixedUpGapMs: 200,
+};
+
 export type BarPosition = "none" | "high" | "low";
 export type PullupMode = "strict" | "kipping";
 
@@ -29,6 +74,11 @@ export const SQUAT_CONFIG = {
   reboundDeg: 8,
   /** If min knee angle never goes below this, it's a partial rep (not counted). */
   partialMaxAngle: 130,
+  /**
+   * Someone passed in front right at the bottom: the rep still counts (with depth
+   * "uncertain") if the knees were seen bent at least this much next to the gap.
+   */
+  hiddenBottomMaxKnee: 140,
 
   /**
    * Depth, side view (decisive): hip joint centre below knee joint centre,
@@ -86,6 +136,11 @@ export const PULLUP_CONFIG = {
   pullStartAngle: 140,
   /** Elbow angle change used to detect direction reversal. */
   reboundDeg: 10,
+  /**
+   * Someone passed in front right at the top: the rep still counts (with the chin
+   * check "uncertain") if the elbows were seen bent at least this much next to the gap.
+   */
+  hiddenTopMaxElbow: 110,
 
   /** Chin height above the bar line (fraction of image height) needed at the top. */
   chinOverBarMargin: 0.0,

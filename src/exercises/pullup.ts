@@ -6,6 +6,8 @@ import {
   failsOf,
   fault,
   FaultTracker,
+  HiddenTurn,
+  hiddenTurnVerdict,
   isVisible,
   judge,
   notApplicable,
@@ -126,6 +128,8 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
   private common: CommonConfig;
   private tracker: FaultTracker;
   private viewTracker: ViewTracker;
+  /** The top of a rep may happen while someone passes in front. */
+  private turn = new HiddenTurn();
 
   private phase: PullupPhase = "SETUP";
   private reps = 0;
@@ -158,6 +162,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     this.rep = this.newRep(0);
     this.tracker.reset();
     this.viewTracker.reset();
+    this.turn.reset();
   }
 
   private newRep(t: number) {
@@ -179,8 +184,9 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     };
   }
 
-  update(frame: PoseFrame | null): AnalysisResult {
+  update(frame: PoseFrame | null, info: { hidden?: boolean } = {}): AnalysisResult {
     if (!frame) {
+      if (info.hidden) this.turn.hide(this.phase === "PULL" || this.phase === "TOP" || this.phase === "LOWER");
       this.tracker.clearLive();
       return this.snapshot({ tracking: false, trackingMessage: "Không phát hiện người trong khung hình" });
     }
@@ -232,8 +238,12 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     // ---- state machine -------------------------------------------------------
     let finished: RepRecord | null = null;
     let lockoutResolved: FaultVerdict | null = null;
+    this.turn.see(t);
+    // Seen first right after the athlete was hidden: the pull started while hidden.
+    const startAt = this.turn.resumedFrom ?? t;
     const startRep = () => {
-      this.rep = this.newRep(t);
+      this.rep = this.newRep(startAt);
+      this.turn.newRep();
       this.phase = "PULL";
     };
 
@@ -283,7 +293,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
             this.cfg.lockoutBand,
             true,
           );
-          finished = this.finishRep(t, view, lockout);
+          finished = this.finishRep(startAt, view, lockout);
           startRep();
         }
         break;
@@ -293,6 +303,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     const r = this.rep;
     if (inRep) {
       r.minElbow = Math.min(r.minElbow, elbow);
+      this.turn.push(elbow);
       if (hipsOk) {
         r.hipXMin = Math.min(r.hipXMin, hipMidI.x * aspect);
         r.hipXMax = Math.max(r.hipXMax, hipMidI.x * aspect);
@@ -327,7 +338,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
       if (view === "front" && leftOk && rightOk && elbow < 150 && Math.abs(elbowL - elbowR) > c.asymmetryDeg + c.asymmetryBand) {
         detected.push(fault(PULLUP_FAULTS.asymmetry, [LM.LEFT_ELBOW, LM.RIGHT_ELBOW]));
       }
-      if (this.phase === "LOWER" && !r.reachedTop) {
+      if (this.phase === "LOWER" && !r.reachedTop && !this.turn.atGap) {
         detected.push(fault(PULLUP_FAULTS.chinNotOver, [LM.NOSE]));
       }
     }
@@ -379,6 +390,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     chin = softenVerdict(chin, c.barFromWristsConfidence);
     // Ears / nose are a rough chin proxy (filmed from behind): trust it less.
     if (r.frames > 0 && r.mouthFrames / r.frames < 0.5) chin = softenVerdict(chin, 0.6);
+    if (this.topHidden()) chin = hiddenTurnVerdict(chin);
 
     const momentum = (def: FaultDef, measured: () => FaultVerdict) =>
       !strict ? notApplicable(def, "mode_disabled") : view !== "side" ? notApplicable(def, "wrong_view") : measured();
@@ -398,7 +410,8 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     const r = this.rep;
     const hipSwing = r.hipSwing;
     const verdicts = [...this.repVerdicts(view, hipSwing), ...(lockout ? [lockout] : [])];
-    const counted = r.reachedTop;
+    const hiddenTop = this.topHidden();
+    const counted = r.reachedTop || hiddenTop;
     if (counted) this.reps++;
     else this.partialReps++;
     const rec: RepRecord = {
@@ -413,10 +426,19 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
         chinAboveBar: round(r.chinAboveBar.value, 3),
         minHipAngle: round(-r.negHipAngle.value),
         hipSwing: round(hipSwing, 2),
+        ...(hiddenTop ? { topHidden: 1 } : {}),
       },
     };
     this.history = pushHistory(this.history, rec, this.common.historyLimit);
     return rec;
+  }
+
+  /**
+   * Top not seen, but the athlete was seen closest to it right before or after
+   * being hidden (and already well up): the top most likely happened while hidden.
+   */
+  private topHidden(): boolean {
+    return !this.rep.reachedTop && this.turn.atGap && this.rep.minElbow <= this.cfg.hiddenTopMaxElbow;
   }
 
   /** Judge the dead hang after the last full rep and attach it to that rep. */

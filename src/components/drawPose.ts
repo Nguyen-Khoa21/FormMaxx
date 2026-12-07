@@ -9,15 +9,53 @@ const COLORS = {
   error: "#f87171", // red-400
   label: "#ecfccb",
   labelBg: "rgba(9, 9, 11, 0.78)",
+  /** Everyone who is not the athlete: shown so it is clear they were ignored. */
+  other: "rgba(228, 228, 231, 0.85)", // zinc-200, dashed
+  otherOutline: "rgba(9, 9, 11, 0.55)",
 };
 
 const MIN_VIS = 0.4;
+
+/** Dashed light-grey skeleton of a person who is not being analyzed. */
+function drawOther(ctx: CanvasRenderingContext2D, p: PoseFrame, W: number, H: number, unit: number) {
+  const pts = p.image;
+  const seen = (i: number) => pts[i].visibility >= MIN_VIS;
+  ctx.lineCap = "round";
+  ctx.setLineDash([unit * 3, unit * 2.5]);
+  // Dark outline first so the light dashes stay visible on bright backgrounds.
+  for (const [color, width] of [
+    [COLORS.otherOutline, unit * 2.2],
+    [COLORS.other, unit],
+  ] as const) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    for (const [a, b] of BODY_CONNECTIONS) {
+      if (!seen(a) || !seen(b)) continue;
+      ctx.beginPath();
+      ctx.moveTo(pts[a].x * W, pts[a].y * H);
+      ctx.lineTo(pts[b].x * W, pts[b].y * H);
+      ctx.stroke();
+    }
+  }
+  ctx.setLineDash([]);
+  ctx.fillStyle = COLORS.other;
+  ctx.strokeStyle = COLORS.otherOutline;
+  ctx.lineWidth = unit * 0.6;
+  for (const i of BODY_JOINTS) {
+    if (!seen(i)) continue;
+    ctx.beginPath();
+    ctx.arc(pts[i].x * W, pts[i].y * H, unit * 1.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+}
 
 export function drawPose(
   canvas: HTMLCanvasElement,
   video: HTMLVideoElement,
   frame: PoseFrame | null,
   result: AnalysisResult,
+  others: readonly PoseFrame[] = [],
 ) {
   const W = video.videoWidth;
   const H = video.videoHeight;
@@ -29,13 +67,14 @@ export function drawPose(
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   ctx.clearRect(0, 0, W, H);
+  const unit = Math.max(2, Math.min(W, H) / 220);
+  for (const o of others) drawOther(ctx, o, W, H, unit);
   if (!frame) return;
 
   const pts = frame.image;
   const px = (i: number) => pts[i].x * W;
   const py = (i: number) => pts[i].y * H;
   const seen = (i: number) => pts[i].visibility >= MIN_VIS;
-  const unit = Math.max(2, Math.min(W, H) / 220);
 
   // Joint -> fault colour (errors win over warnings).
   const hot = new Map<number, string>();
