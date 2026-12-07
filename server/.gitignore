@@ -1,6 +1,7 @@
-.venv/
-third_party/
-checkpoints/
-out/
-__pycache__/
-jobs/
+# No trailing slashes: also matches symlinks to these folders.
+.venv
+third_party
+checkpoints
+out
+jobs
+__pycache__
