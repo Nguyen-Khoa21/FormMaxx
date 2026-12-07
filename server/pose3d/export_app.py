@@ -45,6 +45,9 @@ assert len(MP33_FROM_MHR70) == 33
 
 LEFT_HIP, RIGHT_HIP = 23, 24
 SAM_VISIBILITY = 0.99  # the model always returns a full body; it has no per-point confidence
+# …including parts outside the picture (legs below the frame, head above it), which are guesses.
+OUT_OF_FRAME_VISIBILITY = 0.2
+FRAME_MARGIN = 0.02
 
 
 def sam_frame(rec: dict, names: list[str], width: int, height: int) -> dict | None:
@@ -58,7 +61,8 @@ def sam_frame(rec: dict, names: list[str], width: int, height: int) -> dict | No
     world = kp3d[pick]
     world = world - (world[LEFT_HIP] + world[RIGHT_HIP]) / 2
     img = kp2d[pick] / np.array([width, height])
-    vis = [0.0 if n is None else SAM_VISIBILITY for n in MP33_FROM_MHR70]
+    inside = np.all((img >= -FRAME_MARGIN) & (img <= 1 + FRAME_MARGIN), axis=1)
+    vis = [0.0 if n is None else SAM_VISIBILITY if ok else OUT_OF_FRAME_VISIBILITY for n, ok in zip(MP33_FROM_MHR70, inside)]
     return {
         "image": [[round(x, 5), round(y, 5), round(z, 4), v] for (x, y), z, v in zip(img, world[:, 2], vis)],
         "world": [[round(x, 4), round(y, 4), round(z, 4)] for x, y, z in world],
@@ -88,7 +92,8 @@ def convert(result: dict, model: str) -> dict:
         "width": result["width"],
         "height": result["height"],
         "fps": result["fps"],
-        "frameCount": result["frames_total"],
+        # The container's frame count is an estimate: never shorter than what was decoded.
+        "frameCount": max(result["frames_total"], max((r["i"] + 1 for r in result["frames"]), default=0)),
         "frames": frames,
     }
 

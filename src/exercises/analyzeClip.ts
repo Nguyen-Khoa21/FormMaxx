@@ -1,4 +1,5 @@
 import type { PoseFrame } from "../pose/types";
+import { TRACKING_CONFIG } from "./config";
 import type { AnalysisResult, ExerciseAnalyzer, RepRecord } from "./types";
 
 export interface ClipAnalysis {
@@ -10,11 +11,47 @@ export interface ClipAnalysis {
   partialReps: number;
 }
 
+export interface Occlusion {
+  /** Per frame: the athlete was hidden by someone else (see selectSubject). */
+  flags: boolean[];
+  /** Media time (ms) of frame i, in the same clock as the frames' timestamps. */
+  timeOf: (frame: number) => number;
+}
+
+/**
+ * A rep that was largely hidden can't be judged: its missing frames may be
+ * exactly the bottom or the top. Turn its "fail" verdicts into "uncertain"
+ * instead of blaming the athlete for something we did not see.
+ */
+function markOccludedReps(history: RepRecord[], occ: Occlusion): RepRecord[] {
+  return history.map((rep) => {
+    const end = rep.startMs + rep.durationMs;
+    let total = 0;
+    let hidden = 0;
+    occ.flags.forEach((flag, i) => {
+      const t = occ.timeOf(i);
+      if (t < rep.startMs || t > end) return;
+      total++;
+      if (flag) hidden++;
+    });
+    const share = total ? hidden / total : 0;
+    if (share < TRACKING_CONFIG.occludedRepShare) return rep;
+    const verdicts = rep.verdicts.map((v) => (v.status === "fail" ? { ...v, status: "uncertain" as const, reason: "occluded" as const } : v));
+    return {
+      ...rep,
+      verdicts,
+      faults: verdicts.filter((v) => v.status === "fail").map((v) => v.fault),
+      metrics: { ...rep.metrics, occludedPct: Math.round(share * 100) },
+    };
+  });
+}
+
 /** Run an analyzer over a whole clip, frame by frame, from a fresh state. */
-export function analyzeClip(analyzer: ExerciseAnalyzer, frames: ReadonlyArray<PoseFrame | null>): ClipAnalysis {
+export function analyzeClip(analyzer: ExerciseAnalyzer, frames: ReadonlyArray<PoseFrame | null>, occlusion?: Occlusion): ClipAnalysis {
   analyzer.reset();
-  const perFrame = frames.map((f) => analyzer.update(f));
-  const history = analyzer.finish();
+  const perFrame = frames.map((f, i) => analyzer.update(f, { hidden: !f && !!occlusion?.flags[i] }));
+  const finished = analyzer.finish();
+  const history = occlusion ? markOccludedReps(finished, occlusion) : finished;
   const last = perFrame[perFrame.length - 1];
   // finish() may close a rep that was still in progress on the last frame.
   const seen = (last?.reps ?? 0) + (last?.partialReps ?? 0);

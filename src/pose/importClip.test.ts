@@ -20,13 +20,13 @@ describe("parsePoseFile", () => {
   it("gives one entry per video frame, filling skipped frames from the nearest computed one", () => {
     // --stride 2: frames 0, 2, 4 computed; 5 is past the last one.
     const clip = parsePoseFile(file([{ i: 0, ...pose }, { i: 2, ...pose }, { i: 4, missing: true }]));
-    expect(clip.frames).toHaveLength(6);
-    expect(clip.frames.map((f) => f !== null)).toEqual([true, true, true, true, false, false]);
+    expect(clip.candidates).toHaveLength(6);
+    expect(clip.candidates.map((f) => f.length)).toEqual([1, 1, 1, 1, 0, 0]);
     expect(clip.fps).toBe(30);
     expect(clip.engine).toBe("SAM 3D Body");
-    expect(clip.frames[1]!.timestamp).toBeCloseTo(1.5 * (1000 / 30));
-    expect(clip.frames[1]!.aspect).toBeCloseTo(1280 / 720);
-    expect(clip.frames[1]!.world[0].visibility).toBe(1);
+    expect(clip.candidates[1][0].timestamp).toBeCloseTo(1.5 * (1000 / 30));
+    expect(clip.candidates[1][0].aspect).toBeCloseTo(1280 / 720);
+    expect(clip.candidates[1][0].world[0].visibility).toBe(1);
   });
 
   it("rejects files that are not exported poses", () => {
@@ -47,7 +47,7 @@ describe("parsePoseFile", () => {
     const knees = [...path([175, 40, 175]), ...path([175, 40, 175]).slice(1)];
     const frames = knees.map((knee, i) => ({ i, ...toRows(squatFrame({ knee }, 0)) }));
     const clip = parsePoseFile(file(frames, { frameCount: knees.length }));
-    const res = analyzeClip(new SquatAnalyzer(), clip.frames);
+    const res = analyzeClip(new SquatAnalyzer(), clip.candidates.map((c) => c[0] ?? null));
     expect(res.reps).toBe(2);
   });
 });

@@ -10,7 +10,7 @@ export type ClipState =
 
 /**
  * Runs the pose engine on every frame of the loaded file, once per file and
- * engine (model variant). Exercise choice and thresholds don't need this
+ * engine. Exercise choice and thresholds don't need this
  * step again — they only re-run the analyzers over the stored frames.
  *
  * `enabled = false` pauses it (the <video> is needed for something else, e.g.
@@ -84,7 +84,7 @@ export function usePlayhead(videoRef: RefObject<HTMLVideoElement | null>, clip: 
     const v = videoRef.current;
     if (!v || !clip) return;
     const sync = () => {
-      const i = Math.min(clip.frames.length - 1, Math.max(0, Math.floor((v.currentTime * 1000) / clip.frameDurationMs)));
+      const i = Math.min(clip.candidates.length - 1, Math.max(0, Math.floor((v.currentTime * 1000) / clip.frameDurationMs)));
       setIndex((prev) => (prev === i ? prev : i));
     };
     // Seeks / frame steps while paused: event driven. While playing: every animation frame.
@@ -115,5 +115,5 @@ export function usePlayhead(videoRef: RefObject<HTMLVideoElement | null>, clip: 
     };
   }, [videoRef, clip]);
 
-  return clip ? Math.min(index, clip.frames.length - 1) : 0;
+  return clip ? Math.min(index, clip.candidates.length - 1) : 0;
 }

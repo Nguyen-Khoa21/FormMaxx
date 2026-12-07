@@ -164,3 +164,16 @@ export function path(keys: number[], step = 5): number[] {
   }
   return out;
 }
+
+/**
+ * Move / resize a synthetic person in the image (world coords untouched), e.g.
+ * to put a second person in the frame. `dx` shifts, `scale` grows the person
+ * around their feet (bigger = closer to the camera).
+ */
+export function placeInImage(f: PoseFrame, dx: number, scale = 1): PoseFrame {
+  const ax = 0.5, ay = 0.9;
+  return {
+    ...f,
+    image: f.image.map((l) => ({ ...l, x: ax + (l.x - ax) * scale + dx, y: ay + (l.y - ay) * scale })),
+  };
+}

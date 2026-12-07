@@ -57,12 +57,15 @@ export function Upgrade3D({
   diff,
   showing3D,
   onShowBrowser,
+  waitingForBrowser = false,
 }: {
   state: Server3DState;
   retry: () => void;
   diff: UpgradeDiff | null;
   showing3D: boolean;
   onShowBrowser: () => void;
+  /** 3D poses are in, but the browser run they are compared with is still going. */
+  waitingForBrowser?: boolean;
 }) {
   switch (state.phase) {
     case "off":
@@ -124,6 +127,15 @@ export function Upgrade3D({
       );
     }
     case "done": {
+      if (waitingForBrowser)
+        return (
+          <Shell tone="sky">
+            <div className="flex items-center gap-2">
+              <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-sky-400" />
+              <span>Phân tích 3D đã xong — chờ MediaPipe xong để so sánh rồi tự chuyển…</span>
+            </div>
+          </Shell>
+        );
       const changes = diff?.changes ?? [];
       const countChanged = diff && (diff.reps.before !== diff.reps.after || diff.partialReps.before !== diff.partialReps.after);
       return (

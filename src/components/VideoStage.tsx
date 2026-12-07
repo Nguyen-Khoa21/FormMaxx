@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useState, type MouseEvent, type RefObject } from "react";
 import type { ExerciseMeta } from "../exercises";
 import type { AnalysisResult } from "../exercises/types";
 import type { ClipState } from "../hooks/useClipAnalysis";
@@ -13,9 +13,15 @@ interface Props {
   exercise: ExerciseMeta;
   engineReady: boolean;
   onDropFile: (f: File) => void;
+  /** People seen in the clip; with more than one, clicking picks who to analyze. */
+  people: number;
+  /** Click on the video, normalized image coords (0..1). */
+  onPickSubject?: (x: number, y: number) => void;
+  /** The athlete is hidden by someone else in the frame being shown. */
+  occluded: boolean;
 }
 
-export function VideoStage({ videoRef, canvasRef, hasFile, clip, result, exercise, engineReady, onDropFile }: Props) {
+export function VideoStage({ videoRef, canvasRef, hasFile, clip, result, exercise, engineReady, onDropFile, people, onPickSubject, occluded }: Props) {
   const [aspect, setAspect] = useState(16 / 9);
   const [dragOver, setDragOver] = useState(false);
 
@@ -33,6 +39,21 @@ export function VideoStage({ videoRef, canvasRef, hasFile, clip, result, exercis
 
   const phaseLabel = result ? (exercise.phases.find((p) => p.id === result.phase)?.label ?? result.phase) : null;
   const topFault = result?.liveFaults[0];
+  const canPick = clip.status === "done" && people > 1 && !!onPickSubject;
+
+  /** Click → normalized video coords, accounting for object-contain letterboxing. */
+  const pick = (e: MouseEvent<HTMLDivElement>) => {
+    const v = videoRef.current;
+    if (!canPick || !v?.videoWidth) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    const scale = Math.min(r.width / v.videoWidth, r.height / v.videoHeight);
+    const w = v.videoWidth * scale;
+    const h = v.videoHeight * scale;
+    const x = (e.clientX - r.left - (r.width - w) / 2) / w;
+    const y = (e.clientY - r.top - (r.height - h) / 2) / h;
+    if (x < 0 || x > 1 || y < 0 || y > 1) return;
+    onPickSubject?.(x, y);
+  };
 
   return (
     <div
@@ -49,7 +70,11 @@ export function VideoStage({ videoRef, canvasRef, hasFile, clip, result, exercis
         if (f) onDropFile(f);
       }}
     >
-      <div className="relative mx-auto max-h-[72vh]" style={{ aspectRatio: aspect }}>
+      <div
+        className={`relative mx-auto max-h-[72vh] ${canPick ? "cursor-crosshair" : ""}`}
+        style={{ aspectRatio: aspect }}
+        onClick={pick}
+      >
         <video
           ref={videoRef}
           playsInline
@@ -66,7 +91,7 @@ export function VideoStage({ videoRef, canvasRef, hasFile, clip, result, exercis
             <div className="grid h-14 w-14 place-items-center rounded-2xl border border-zinc-800 bg-zinc-900 text-2xl">◎</div>
             <p className="text-lg font-semibold text-zinc-100">Kéo thả video vào đây</p>
             <p className="max-w-md text-sm text-zinc-400">
-              App phân tích lần lượt TỪNG khung hình bằng model đang chọn (Heavy là chính xác nhất), xong mới cho xem lại kèm kết quả.
+              App phân tích lần lượt TỪNG khung hình bằng model Heavy, xong mới cho xem lại kèm kết quả.
             </p>
             <p className="max-w-md text-sm text-zinc-500">{exercise.cameraTip}</p>
           </div>
@@ -86,9 +111,15 @@ export function VideoStage({ videoRef, canvasRef, hasFile, clip, result, exercis
               </div>
             </div>
 
-            {!result.tracking && (
-              <div className="absolute inset-x-0 top-1/2 mx-auto w-fit max-w-[80%] -translate-y-1/2 rounded-lg bg-zinc-950/85 px-4 py-2 text-center text-sm text-zinc-200">
-                {result.trackingMessage}
+            {(occluded || !result.tracking) && (
+              <div className="pointer-events-none absolute inset-x-0 top-1/2 mx-auto w-fit max-w-[80%] -translate-y-1/2 rounded-lg bg-zinc-950/85 px-4 py-2 text-center text-sm text-zinc-200">
+                {occluded ? "Bị người khác che, tạm bỏ qua khung này" : result.trackingMessage}
+              </div>
+            )}
+
+            {canPick && (
+              <div className="pointer-events-none absolute top-3 right-3 rounded-lg bg-zinc-950/80 px-3 py-1.5 text-xs text-zinc-300 backdrop-blur">
+                {people} người · Click để chọn người tập
               </div>
             )}
 

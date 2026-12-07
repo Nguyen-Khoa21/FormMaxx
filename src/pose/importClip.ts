@@ -73,19 +73,20 @@ export function parsePoseFile(text: string): ImportedClip {
     .sort((a, b) => a.i - b.i);
 
   // Every video frame takes the nearest computed frame (files may skip frames with --stride).
-  const frames: (PoseFrame | null)[] = new Array(Math.round(frameCount)).fill(null);
+  // One person per frame (the exporter tracks a single athlete), or nobody.
+  const candidates: PoseFrame[][] = Array.from({ length: Math.round(frameCount) }, () => []);
   let k = 0;
-  for (let j = 0; j < frames.length; j++) {
+  for (let j = 0; j < candidates.length; j++) {
     while (k + 1 < records.length && Math.abs(records[k + 1].i - j) < Math.abs(records[k].i - j)) k++;
     const pose = records[k].pose;
-    frames[j] = pose && { ...pose, timestamp: (j + 0.5) * frameDur, aspect };
+    if (pose) candidates[j] = [{ ...pose, timestamp: (j + 0.5) * frameDur, aspect }];
   }
 
   return {
-    frames,
+    candidates,
     frameDurationMs: frameDur,
     fps,
-    durationMs: frames.length * frameDur,
+    durationMs: candidates.length * frameDur,
     width,
     height,
     engine: String(data.engine || "Imported"),

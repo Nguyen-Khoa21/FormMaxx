@@ -23,5 +23,3 @@ export interface PoseFrame {
   /** videoWidth / videoHeight — needed to compare x and y distances in `image`. */
   aspect: number;
 }
-
-export type ModelVariant = "lite" | "full" | "heavy";

@@ -94,8 +94,7 @@ class Service:
             self.jobs[job.id] = job
             if self.cache_path(key).exists():
                 job.status, job.finished = "done", time.time()
-                video.unlink(missing_ok=True)
-                job.video = None
+                self._drop_video(job)
                 return job
         self.queue.put(job)
         return job
@@ -105,7 +104,9 @@ class Service:
             return None
         with self.lock:
             waiting = sorted((j for j in self.jobs.values() if j.status == "queued"), key=lambda j: j.created)
-        busy = any(j.status in ("loading", "running") for j in self.jobs.values())
+            busy = any(j.status in ("loading", "running") for j in self.jobs.values())
+        if job.id not in [j.id for j in waiting]:
+            return None
         return [j.id for j in waiting].index(job.id) + (1 if busy else 0)
 
     def _forget_old(self) -> None:
@@ -117,6 +118,12 @@ class Service:
         while True:
             job = self.queue.get()
             if job.cancel.is_set():
+                self._drop_video(job)
+                continue
+            if self.cache_path(job.key).exists():
+                # The same clip was uploaded twice before the first one finished.
+                job.status, job.finished = "done", time.time()
+                self._drop_video(job)
                 continue
             print(f"[pose3d] job {job.id} ({job.name}) start", flush=True)
             try:
@@ -151,9 +158,13 @@ class Service:
             finally:
                 self.loading = False
                 job.finished = time.time()
-                if job.video:
-                    job.video.unlink(missing_ok=True)
-                    job.video = None
+                self._drop_video(job)
+
+    @staticmethod
+    def _drop_video(job: Job) -> None:
+        if job.video:
+            job.video.unlink(missing_ok=True)
+            job.video = None
 
 
 def create_app(service: Service, origins: list[str]) -> FastAPI:

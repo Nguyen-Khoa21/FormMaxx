@@ -6,6 +6,8 @@ import {
   failsOf,
   fault,
   FaultTracker,
+  HiddenTurn,
+  hiddenTurnVerdict,
   judge,
   meanVisibility,
   notApplicable,
@@ -116,6 +118,8 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
   private common: CommonConfig;
   private tracker: FaultTracker;
   private viewTracker: ViewTracker;
+  /** The bottom of a rep may happen while someone passes in front. */
+  private turn = new HiddenTurn();
 
   private phase: SquatPhase = "SETUP";
   private reps = 0;
@@ -123,6 +127,8 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
   private history: RepRecord[] = [];
   private rep: RepStats;
   private pending: PendingLockout | null = null;
+  private lastT = 0;
+  private lastView: CameraView = "front";
 
   // standing baselines, learned at the top
   private heelBaseline: number | null = null;
@@ -140,6 +146,16 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
 
   finish(): RepRecord[] {
     this.resolveLockout();
+    // Clip ended on the way up: the bottom was seen, so the rep is closed with it.
+    // Standing up was not seen — lockout can't be judged. (Ended still going down: not a rep yet.)
+    if (this.phase === "ASCENT") {
+      const rec = this.finishRep(this.lastT, this.lastView);
+      const lockout =
+        this.lastView === "side" ? uncertain(SQUAT_FAULTS.noLockout, "low_quality") : notApplicable(SQUAT_FAULTS.noLockout, "wrong_view");
+      const verdicts = [...rec.verdicts, lockout];
+      this.history = this.history.map((r) => (r === rec ? { ...rec, verdicts, faults: failsOf(verdicts) } : r));
+      this.phase = "TOP";
+    }
     return this.history;
   }
 
@@ -152,9 +168,12 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     this.fppaBaseline = { left: null, right: null };
     this.flash = null;
     this.pending = null;
+    this.lastT = 0;
+    this.lastView = "front";
     this.rep = this.newRep(0);
     this.tracker.reset();
     this.viewTracker.reset();
+    this.turn.reset();
   }
 
   private newRep(t: number) {
@@ -176,8 +195,9 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     };
   }
 
-  update(frame: PoseFrame | null): AnalysisResult {
+  update(frame: PoseFrame | null, info: { hidden?: boolean } = {}): AnalysisResult {
     if (!frame) {
+      if (info.hidden) this.turn.hide(this.phase === "DESCENT" || this.phase === "BOTTOM" || this.phase === "ASCENT");
       this.tracker.clearLive();
       return this.snapshot({ tracking: false, trackingMessage: "Không phát hiện người trong khung hình" });
     }
@@ -197,6 +217,8 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
 
     // ---- measurements -------------------------------------------------------
     const view = this.viewTracker.update(frame);
+    this.lastT = frame.timestamp;
+    this.lastView = view;
     const kneeOf = (s: Side) => jointAngle(w[SIDE[s].hip], w[SIDE[s].knee], w[SIDE[s].ankle]);
     const kneeL = leftOk ? kneeOf("left") : NaN;
     const kneeR = rightOk ? kneeOf("right") : NaN;
@@ -255,6 +277,7 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     // ---- state machine -------------------------------------------------------
     let finished: RepRecord | null = null;
     let lockoutResolved: FaultVerdict | null = null;
+    this.turn.see(t);
     switch (this.phase) {
       case "SETUP":
         if (knee >= this.cfg.standAngle) this.phase = "TOP";
@@ -262,7 +285,9 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
       case "TOP":
         if (knee < this.cfg.descentStartAngle) {
           lockoutResolved = this.resolveLockout();
-          this.rep = this.newRep(t);
+          // Seen first right after being hidden: the descent started while hidden.
+          this.rep = this.newRep(this.turn.resumedFrom ?? t);
+          this.turn.newRep();
           this.phase = "DESCENT";
         }
         break;
@@ -295,6 +320,7 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     const r = this.rep;
     if (inRep) {
       r.minKnee = Math.min(r.minKnee, knee);
+      this.turn.push(knee);
       r.kneeFlexion.push(kneeFlexion);
       r.torsoMinusShin.push(torsoMinusShin);
       if (view === "side") r.hipBelowKnee.push(hipBelowKnee);
@@ -344,7 +370,7 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
       if (view === "front" && leftOk && rightOk && knee < 130 && Math.abs(kneeL - kneeR) > c.asymmetryDeg + c.asymmetryBand) {
         detected.push(fault(SQUAT_FAULTS.asymmetry, [LM.LEFT_KNEE, LM.RIGHT_KNEE]));
       }
-      if (this.phase === "ASCENT" && this.depthVerdict(view).status === "fail") {
+      if (this.phase === "ASCENT" && !this.turn.atGap && this.depthVerdict(view).status === "fail") {
         detected.push(fault(SQUAT_FAULTS.shallow, [P.hip, P.knee]));
       }
     }
@@ -413,8 +439,10 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
         ? uncertain(F.heelLift, "occluded")
         : judge(F.heelLift, r.heelRise.value, c.heelLiftDelta, c.heelLiftBand, true);
 
+    // The lowest point may have been while hidden: we can't say it was too shallow.
+    const depth = this.turn.atGap ? hiddenTurnVerdict(this.depthVerdict(view)) : this.depthVerdict(view);
     return [
-      this.depthVerdict(view),
+      depth,
       side
         ? judge(F.torsoLean, r.torsoMinusShin.value, c.maxTorsoMinusShin + c.torsoAllowance[c.barPosition], c.torsoBand, true)
         : notApplicable(F.torsoLean, "wrong_view"),
@@ -425,7 +453,9 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
   }
 
   private finishRep(t: number, view: CameraView): RepRecord {
-    const counted = this.rep.minKnee <= this.cfg.partialMaxAngle;
+    const seenDeep = this.rep.minKnee <= this.cfg.partialMaxAngle;
+    const hiddenBottom = !seenDeep && this.turn.atGap && this.rep.minKnee <= this.cfg.hiddenBottomMaxKnee;
+    const counted = seenDeep || hiddenBottom;
     const verdicts = this.repVerdicts(view);
     if (counted) this.reps++;
     else this.partialReps++;
@@ -443,6 +473,7 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
         hipBelowKnee: round(r.hipBelowKnee.value, 3),
         maxTorsoMinusShin: round(r.torsoMinusShin.value),
         valgusFppa: round(r.valgusFppa.value),
+        ...(hiddenBottom ? { bottomHidden: 1 } : {}),
       },
     };
     this.history = pushHistory(this.history, rec, this.common.historyLimit);

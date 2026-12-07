@@ -84,22 +84,51 @@ def bbox_from_points(xy: np.ndarray, w: int, h: int, scale: float = 1.2) -> np.n
     return np.array([max(cx - bw / 2, 0), max(cy - bh / 2, 0), min(cx + bw / 2, w), min(cy + bh / 2, h)])
 
 
-def make_mediapipe(model_path: Path):
+MAX_JUMP = 0.25  # how far (fraction of the picture) the athlete's box centre may move between frames
+MAX_MISSES = 30  # frames without the athlete before picking anew
+
+
+def make_mediapipe(model_path: Path, num_poses: int = 3):
     import mediapipe as mp
     from mediapipe.tasks.python import BaseOptions, vision
 
     opts = vision.PoseLandmarkerOptions(
         base_options=BaseOptions(model_asset_path=str(model_path)),
         running_mode=vision.RunningMode.VIDEO,
-        num_poses=1,
+        num_poses=num_poses,
     )
     landmarker = vision.PoseLandmarker.create_from_options(opts)
 
+    prev: list[np.ndarray] = []  # centre of the last frame's pick (normalized image coords)
+    misses = [0]
+
     def detect(rgb: np.ndarray, ts_ms: int):
+        """
+        The athlete among the people found: the one near last frame's pick, else
+        (at the start, or after losing them for a second) the biggest. Someone far
+        from the last pick is a passer-by: no pose this frame rather than theirs.
+        """
         res = landmarker.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts_ms)
+        if prev and misses[0] > MAX_MISSES:
+            prev.clear()
         if not res.pose_landmarks:
+            misses[0] += 1
             return None, None
-        return res.pose_landmarks[0], res.pose_world_landmarks[0]
+        boxes = []
+        for lms in res.pose_landmarks:
+            xy = np.array([[p.x, p.y] for p in lms])
+            lo, hi = xy.min(0), xy.max(0)
+            boxes.append(((lo + hi) / 2, float(np.prod(hi - lo))))
+        if prev:
+            k = min(range(len(boxes)), key=lambda j: float(np.linalg.norm(boxes[j][0] - prev[0])))
+            if np.linalg.norm(boxes[k][0] - prev[0]) > MAX_JUMP:
+                misses[0] += 1
+                return None, None
+        else:
+            k = max(range(len(boxes)), key=lambda j: boxes[j][1])
+        prev[:] = [boxes[k][0]]
+        misses[0] = 0
+        return res.pose_landmarks[k], res.pose_world_landmarks[k]
 
     return detect
 
@@ -133,6 +162,9 @@ class Runner:
         cap = cv2.VideoCapture(str(video))
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         n_total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        if not cap.isOpened():
+            raise ValueError(f"Không mở được video {video.name} (định dạng / codec không hỗ trợ?)")
+        # Size of the decoded (rotation-corrected) frames: the container's width/height can be pre-rotation.
         W, H = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         todo = -(-n_total // stride)
         if max_frames:
@@ -157,6 +189,8 @@ class Runner:
                 if max_frames and len(frames) >= max_frames:
                     break
                 rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                if not frames:
+                    H, W = rgb.shape[:2]
                 ts_ms = int(round(idx * 1000 / fps))
                 rec: dict = {"i": idx, "t_ms": ts_ms}
 
@@ -201,12 +235,14 @@ class Runner:
                 frames.append(rec)
                 done = len(frames)
                 if on_progress:
-                    on_progress(done, todo)
+                    on_progress(done, max(todo, done))  # the container's frame count is an estimate
                 if log and sam_times and (done == 1 or done % 10 == 0):
                     log(f"  frame {idx} ({done}/{todo}) — SAM 3D Body {np.mean(sam_times[1:] or sam_times):.2f}s/frame")
         finally:
             cap.release()
 
+        if not frames:
+            raise ValueError(f"Không đọc được khung hình nào từ {video.name}")
         steady = sam_times[1:] or sam_times
         timing = {
             "model_load_s": round(self.load_s, 1),

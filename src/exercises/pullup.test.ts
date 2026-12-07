@@ -20,8 +20,46 @@ const faultsOf = (r: AnalysisResult, repFromEnd = 0) => r.history[repFromEnd]?.f
 const status = (r: AnalysisResult, id: string, rep = 0): VerdictStatus | undefined =>
   r.history[rep]?.verdicts.find((v) => v.fault.id === id)?.status;
 const side = () => ({ view: "side" as const });
+/** Standing under the bar, hands down by the sides, elbows bent to `elbow`. */
+function standing(elbow: number, t: number) {
+  const f = pullupFrame({ elbow: 175 }, t);
+  const { world: w, image: im } = f;
+  // Image = world · scale + offset (synth's orthographic projection).
+  const scale = (im[11].x - im[12].x) / (w[11].x - w[12].x);
+  const ox = im[11].x - w[11].x * scale;
+  const oy = im[11].y - w[11].y * scale;
+  const bend = ((180 - elbow) * Math.PI) / 180;
+  for (const [s, e, wr, dir] of [
+    [11, 13, 15, 1],
+    [12, 14, 16, -1],
+  ] as const) {
+    const el = { x: w[s].x, y: w[s].y + 0.28, z: 0 };
+    const wrist = { x: el.x + dir * 0.25 * Math.sin(bend), y: el.y + 0.25 * Math.cos(bend), z: 0 };
+    for (const [i, p] of [
+      [e, el],
+      [wr, wrist],
+    ] as const) {
+      w[i] = { ...w[i], ...p };
+      im[i] = { ...im[i], x: ox + p.x * scale, y: oy + p.y * scale };
+    }
+  }
+  return f;
+}
+
 /** Dead hang long enough to judge lockout. */
 const hang = (n = 30) => Array<number>(n).fill(175);
+
+/** Elbow angles where `null` = the athlete is hidden by someone passing in front (`hidden: false` = just not detected). */
+function runHidden(elbows: (number | null)[], hidden = true) {
+  const a = new PullupAnalyzer();
+  let last: AnalysisResult | null = null;
+  elbows.forEach((elbow, i) => {
+    last = a.update(elbow === null ? null : pullupFrame({ elbow }, i * 33), { hidden });
+  });
+  return last! as AnalysisResult;
+}
+/** One rep with the frames where the elbow is below `below` hidden. */
+const hideBelow = (keys: number[], below: number) => [...hang(10), ...path(keys)].map((e) => (e < below ? null : e));
 
 describe("PullupAnalyzer", () => {
   it("counts a strict rep from dead hang to chin over bar", () => {
@@ -138,8 +176,59 @@ describe("PullupAnalyzer", () => {
     const a = new PullupAnalyzer();
     const { reps, history } = analyzeClip(a, path([148, 45, 146, 45, 148]).map((elbow, i) => pullupFrame({ elbow }, i * 33)));
     expect(reps).toBe(2); // the second one is still coming down when the clip ends
-    // …and the short extension is still judged, not ignored.
+    // No hang in the whole set reads straight: the camera/model can't show a lockout, so missing it is not a fault.
+    for (const rep of history) {
+      const v = rep.verdicts.find((x) => x.fault.id === PULLUP_FAULTS.noLockout.id);
+      expect(v?.status).toBe("uncertain");
+      expect(v?.reason).toBe("low_quality");
+    }
+  });
+
+  it("still fails lockout when the set started from a straight hang but reps turn around bent", () => {
+    // Untitled.mp4 per SAM 3D Body: dead hang at the start, ~140° between reps and at the end.
+    const elbows = [...hang(10), ...path([175, 45, 140, 45, 140]), ...Array<number>(30).fill(140)]; // then holds the bent hang
+    const { history } = analyzeClip(new PullupAnalyzer(), elbows.map((elbow, i) => pullupFrame({ elbow }, i * 33)));
+    expect(history).toHaveLength(2);
     for (const rep of history) expect(rep.verdicts.find((v) => v.fault.id === PULLUP_FAULTS.noLockout.id)?.status).toBe("fail");
+  });
+
+  it("a clip that ends while the arms are still straightening does not fail lockout", () => {
+    const elbows = [...hang(10), ...path([175, 45, 130])]; // cut on the way down
+    const { history, reps } = analyzeClip(new PullupAnalyzer(), elbows.map((elbow, i) => pullupFrame({ elbow }, i * 33)));
+    expect(reps).toBe(1);
+    const v = history[0].verdicts.find((x) => x.fault.id === PULLUP_FAULTS.noLockout.id);
+    expect(v?.status).toBe("uncertain");
+  });
+
+  it("letting go of the bar and moving the arms while standing adds no reps", () => {
+    const frames = [
+      ...[...hang(10), ...path([175, 45, 175]), ...hang(10)].map((elbow, i) => pullupFrame({ elbow }, i * 33)),
+      // dropped off; arms down by the sides, bending and straightening (chalking hands, shaking out)
+      ...[...path([175, 60, 175, 70, 175])].map((elbow, i) => standing(elbow, (100 + i) * 33)),
+    ];
+    const res = analyzeClip(new PullupAnalyzer(), frames);
+    expect(res.reps).toBe(1);
+    expect(res.partialReps).toBe(0);
+  });
+
+  it("a pull cut off by the end of the clip is not counted, not even as partial", () => {
+    const elbows = [...hang(10), ...path([175, 45, 175]), ...hang(30), ...path([175, 120])];
+    const res = analyzeClip(new PullupAnalyzer(), elbows.map((elbow, i) => pullupFrame({ elbow }, i * 33)));
+    expect(res.reps).toBe(1);
+    expect(res.partialReps).toBe(0);
+    expect(res.history).toHaveLength(1);
+  });
+
+  it("letting go mid-rep closes that rep, and a new set after it is counted", () => {
+    const set1 = [...hang(10), ...path([175, 45, 150])].map((elbow, i) => pullupFrame({ elbow }, i * 33));
+    const down = Array.from({ length: 10 }, (_, i) => standing(175, (200 + i) * 33));
+    const set2 = [...hang(10), ...path([175, 45, 175]), ...hang(30)].map((elbow, i) => pullupFrame({ elbow }, (300 + i) * 33));
+    const res = analyzeClip(new PullupAnalyzer(), [...set1, ...down, ...set2]);
+    expect(res.reps).toBe(2);
+    expect(res.partialReps).toBe(0);
+    const [second, first] = res.history;
+    expect(first.verdicts.find((v) => v.fault.id === PULLUP_FAULTS.noLockout.id)?.status).not.toBe("pass");
+    expect(second.verdicts.find((v) => v.fault.id === PULLUP_FAULTS.noLockout.id)?.status).toBe("pass");
   });
 
   it("a little wobble in a straight-arm hang does not start a rep", () => {
@@ -173,5 +262,49 @@ describe("PullupAnalyzer", () => {
     expect(result.phase).toBe("HANG");
     expect(result.reps).toBe(0);
     expect(result.partialReps).toBe(0);
+  });
+
+  describe("someone passes in front during a rep", () => {
+    it("top hidden: the rep still counts, chin over bar is uncertain (not a fault)", () => {
+      const result = runHidden(hideBelow([175, 45, 175], 95));
+      expect(result.reps).toBe(1);
+      expect(result.partialReps).toBe(0);
+      const chin = result.history[0].verdicts.find((v) => v.fault.id === PULLUP_FAULTS.chinNotOver.id)!;
+      expect(chin.status).toBe("uncertain");
+      expect(chin.reason).toBe("occluded");
+      expect(result.history[0].faults.map((f) => f.id)).not.toContain(PULLUP_FAULTS.chinNotOver.id);
+      expect(result.history[0].metrics.topHidden).toBe(1);
+    });
+
+    it("pull started while hidden, seen only while lowering: still counts", () => {
+      const frames = [...hang(10), ...path([175, 45, 175])];
+      const firstSeen = frames.findIndex((e, i) => i > 10 && e >= 100 && frames[i + 1] > e);
+      const result = runHidden(frames.map((e, i) => (i >= 10 && i < firstSeen ? null : e)));
+      expect(result.reps).toBe(1);
+      expect(result.history[0].startMs).toBeLessThan(firstSeen * 33);
+    });
+
+    it("hidden while the arms were barely bent: stays a partial rep", () => {
+      const result = runHidden(hideBelow([175, 90, 175], 125));
+      expect(result.reps).toBe(0);
+      expect(result.partialReps).toBe(1);
+    });
+
+    it("top missing for another reason (not someone in front): stays a partial rep", () => {
+      const result = runHidden(hideBelow([175, 45, 175], 95), false);
+      expect(result.reps).toBe(0);
+      expect(result.partialReps).toBe(1);
+    });
+
+    it("hidden during the dead hang: no rep", () => {
+      const result = runHidden([...hang(10), null, null, null, null, ...hang(10)]);
+      expect(result.reps + result.partialReps).toBe(0);
+    });
+
+    it("hidden only on the way up, top seen: judged normally", () => {
+      const result = runHidden([...hang(10), ...path([175, 45, 175])].map((e, i) => (i >= 14 && i < 18 ? null : e)));
+      expect(result.reps).toBe(1);
+      expect(status(result, PULLUP_FAULTS.chinNotOver.id)).toBe("pass");
+    });
   });
 });

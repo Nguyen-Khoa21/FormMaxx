@@ -37,4 +37,27 @@ describe("analyzeClip", () => {
     expect(second.reps).toBe(first.reps);
     expect(second.history.map((r) => r.faults)).toEqual(first.history.map((r) => r.faults));
   });
+
+  it("does not blame a largely hidden rep: its fails become uncertain (occluded)", () => {
+    const frames = [...path([175, 115, 175]), 175, 175, 175].map((k, i) => squatFrame({ knee: k }, i * 33));
+    const plain = analyzeClip(new SquatAnalyzer(), frames);
+    expect(plain.history[0].faults.map((f) => f.id)).toContain(SQUAT_FAULTS.shallow.id);
+
+    // Hide the middle third of the clip (around the bottom of the rep).
+    const third = Math.floor(frames.length / 3);
+    const flags = frames.map((_, i) => i >= third && i < 2 * third);
+    const out = analyzeClip(new SquatAnalyzer(), frames, { flags, timeOf: (i) => i * 33 });
+    const shallow = out.history[0].verdicts.find((v) => v.fault.id === SQUAT_FAULTS.shallow.id);
+    expect(shallow?.status).toBe("uncertain");
+    expect(shallow?.reason).toBe("occluded");
+    expect(out.history[0].faults).toEqual([]);
+    expect(out.history[0].metrics.occludedPct).toBeGreaterThanOrEqual(20);
+  });
+
+  it("leaves a rep alone when only a few frames are hidden", () => {
+    const frames = [...path([175, 115, 175]), 175, 175, 175].map((k, i) => squatFrame({ knee: k }, i * 33));
+    const flags = frames.map((_, i) => i === 3);
+    const out = analyzeClip(new SquatAnalyzer(), frames, { flags, timeOf: (i) => i * 33 });
+    expect(out.history[0].faults.map((f) => f.id)).toContain(SQUAT_FAULTS.shallow.id);
+  });
 });

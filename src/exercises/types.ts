@@ -82,8 +82,11 @@ export interface AnalysisResult {
 
 export interface ExerciseAnalyzer {
   readonly id: ExerciseId;
-  /** Pass `null` when no person was detected in the frame. */
-  update(frame: PoseFrame | null): AnalysisResult;
+  /**
+   * Pass `null` when no person was detected in the frame, with `hidden` when
+   * that is because someone else is in front of the athlete.
+   */
+  update(frame: PoseFrame | null, info?: { hidden?: boolean }): AnalysisResult;
   /** End of the clip: judge anything still pending (e.g. lockout of the last rep) and return the full history. */
   finish(): RepRecord[];
   reset(): void;
