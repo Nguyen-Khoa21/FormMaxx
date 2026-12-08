@@ -1,6 +1,7 @@
 import { imageDistance, jointAngle, midpoint } from "../geometry/angles";
 import { LM, SIDE, type Side } from "../pose/landmarks";
 import type { Landmark, PoseFrame } from "../pose/types";
+import { baseContext, framesFor, levelFrame } from "./calibrate";
 import {
   allVisible,
   failsOf,
@@ -24,6 +25,7 @@ import type {
   AnalysisResult,
   AngleReading,
   CameraView,
+  ClipContext,
   ExerciseAnalyzer,
   FaultDef,
   FaultVerdict,
@@ -69,21 +71,67 @@ const FLASH_MS = 1500;
 
 const armIdx = (s: Side) => [SIDE[s].shoulder, SIDE[s].elbow, SIDE[s].wrist];
 
+type HeadCfg = Pick<PullupConfig, "chinFromMouth" | "chinBelowEarTorso" | "chinBelowNoseTorso">;
+
 /**
  * Estimate chin height (image y, y-down). With a visible face the chin sits
- * roughly one nose→mouth distance below the mouth. Seen from behind, fall back
- * to the ears (a rough proxy — it sits above the real chin).
+ * about 1.5 nose→mouth distances below the mouth. Without a mouth (seen from
+ * behind; SAM 3D Body has no mouth points) it is a fixed share of the torso
+ * below the ears or the nose — a rough proxy (verdicts get a wider band).
+ * `torso`: shoulder→hip length in the image (units of image height), NaN if unknown;
+ * `shoulderY` scales the fallback then.
  */
-function chinY(im: Landmark[], minVis: number): { y: number; source: "mouth" | "ears" | "nose" } | null {
+export function chinY(
+  im: Landmark[],
+  minVis: number,
+  cfg: HeadCfg,
+  torso: number,
+  shoulderY: number,
+): { y: number; source: "mouth" | "ears" | "nose" } | null {
+  const noseOk = isVisible(im[LM.NOSE], minVis);
   const mouthOk = isVisible(im[LM.MOUTH_LEFT], minVis) && isVisible(im[LM.MOUTH_RIGHT], minVis);
-  if (mouthOk && isVisible(im[LM.NOSE], minVis)) {
+  if (mouthOk && noseOk) {
     const mouth = (im[LM.MOUTH_LEFT].y + im[LM.MOUTH_RIGHT].y) / 2;
-    return { y: mouth + Math.max(0, mouth - im[LM.NOSE].y), source: "mouth" };
+    return { y: mouth + cfg.chinFromMouth * Math.max(0, mouth - im[LM.NOSE].y), source: "mouth" };
   }
+  const below = (y: number, torsoShare: number) => y + (torso > 0 ? torsoShare * torso : 0.5 * Math.max(0, shoulderY - y));
   const ears = [LM.LEFT_EAR, LM.RIGHT_EAR].filter((i) => isVisible(im[i], minVis));
-  if (ears.length) return { y: ears.reduce((s, i) => s + im[i].y, 0) / ears.length, source: "ears" };
-  if (isVisible(im[LM.NOSE], minVis)) return { y: im[LM.NOSE].y, source: "nose" };
+  if (ears.length) return { y: below(ears.reduce((s, i) => s + im[i].y, 0) / ears.length, cfg.chinBelowEarTorso), source: "ears" };
+  if (noseOk) return { y: below(im[LM.NOSE].y, cfg.chinBelowNoseTorso), source: "nose" };
   return null;
+}
+
+/** Top of the head region (image y): nose, else ears, else eyes. Hands above it = hanging from something overhead. */
+function headY(im: Landmark[], minVis: number): number {
+  const groups: number[][] = [[LM.NOSE], [LM.LEFT_EAR, LM.RIGHT_EAR], [LM.LEFT_EYE, LM.RIGHT_EYE]];
+  for (const group of groups) {
+    const seen = group.filter((i) => isVisible(im[i], minVis));
+    if (seen.length) return seen.reduce((s, i) => s + im[i].y, 0) / seen.length;
+  }
+  return NaN;
+}
+
+/**
+ * Where one hand holds the bar (image y). An overhand grip holds it at about the
+ * knuckles; the wrist sits a hand's length lower. Knuckle points far from the
+ * wrist are misplaced and ignored; without them, the grip is taken a fixed share
+ * of the forearm beyond the wrist, along the forearm.
+ */
+export function gripY(
+  im: Landmark[],
+  s: Side,
+  minVis: number,
+  aspect: number,
+  cfg: Pick<PullupConfig, "maxKnuckleFromWrist" | "gripFromWrist">,
+): { y: number; source: "knuckles" | "wrist" } {
+  const W = im[SIDE[s].wrist];
+  const E = im[SIDE[s].elbow];
+  const forearm = imageDistance(W, E, aspect);
+  const knuckles = [SIDE[s].index, SIDE[s].pinky].filter(
+    (i) => isVisible(im[i], minVis) && imageDistance(im[i], W, aspect) <= cfg.maxKnuckleFromWrist * forearm,
+  );
+  if (knuckles.length) return { y: knuckles.reduce((a, i) => a + im[i].y, 0) / knuckles.length, source: "knuckles" };
+  return { y: W.y + cfg.gripFromWrist * (W.y - E.y), source: "wrist" };
 }
 
 /** Per-rep measurements, reset when a new pull starts. */
@@ -151,14 +199,43 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
   /** Straightest elbow seen while hanging anywhere in the set — what this camera + pose model can show as "straight". */
   private bestHang: SustainedMax;
   private flash: { faults: ActiveFault[]; until: number } | null = null;
+  /** Set by prepare() (offline): view, side facing the camera, camera roll and frame rate of the clip. */
+  private ctx: ClipContext | null = null;
+  /** Frames a per-rep extreme / live fault must last (from the frame rate once known). */
+  private minFrames: number;
 
   constructor(cfg: Partial<PullupConfig> = {}, common: Partial<CommonConfig> = {}) {
     this.cfg = { ...PULLUP_CONFIG, ...cfg };
     this.common = { ...COMMON_CONFIG, ...common };
-    this.tracker = new FaultTracker(this.common.faultMinFrames);
+    this.minFrames = this.common.faultMinFrames;
+    this.tracker = new FaultTracker(this.minFrames);
     this.viewTracker = new ViewTracker(this.cfg.frontMaxYaw, this.cfg.sideMinYaw);
     this.rep = this.newRep(0);
-    this.bestHang = new SustainedMax(this.common.faultMinFrames);
+    this.bestHang = new SustainedMax(this.minFrames);
+  }
+
+  prepare(frames: ReadonlyArray<PoseFrame | null>): ClipContext {
+    const minVis = this.common.minVisibility;
+    this.ctx = baseContext(frames, {
+      frontMaxYaw: this.cfg.frontMaxYaw,
+      sideMinYaw: this.cfg.sideMinYaw,
+      joints: armIdx,
+      // Hanging still with straight arms: the body hangs plumb under the bar, hips → shoulders vertical.
+      upright: (f) => {
+        const { image: im, world: w, aspect } = f;
+        const arms = (["left", "right"] as const).filter((s) => allVisible(im, armIdx(s), minVis));
+        if (!arms.length || !allVisible(im, [LM.LEFT_HIP, LM.RIGHT_HIP, LM.LEFT_SHOULDER, LM.RIGHT_SHOULDER], minVis)) return null;
+        const elbow = arms.reduce((a, s) => a + jointAngle(w[SIDE[s].shoulder], w[SIDE[s].elbow], w[SIDE[s].wrist]), 0) / arms.length;
+        const bar = arms.reduce((a, s) => a + gripY(im, s, minVis, aspect, this.cfg).y, 0) / arms.length;
+        if (!(elbow >= this.cfg.pullStartAngle) || !(bar < headY(im, minVis))) return null;
+        return { bottom: midpoint(im[LM.LEFT_HIP], im[LM.RIGHT_HIP]), top: midpoint(im[LM.LEFT_SHOULDER], im[LM.RIGHT_SHOULDER]) };
+      },
+    });
+    this.minFrames = framesFor(this.common.sustainMs, this.ctx.frameMs);
+    this.tracker = new FaultTracker(this.minFrames);
+    this.bestHang = new SustainedMax(this.minFrames);
+    this.rep = this.newRep(0);
+    return this.ctx;
   }
 
   finish(): RepRecord[] {
@@ -221,15 +298,17 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     this.lastView = "front";
     this.lastElbow = NaN;
     this.offBarFrames = 0;
-    this.bestHang.reset();
+    this.ctx = null;
+    this.minFrames = this.common.faultMinFrames;
+    this.bestHang = new SustainedMax(this.minFrames);
+    this.tracker = new FaultTracker(this.minFrames);
     this.rep = this.newRep(0);
-    this.tracker.reset();
     this.viewTracker.reset();
     this.turn.reset();
   }
 
   private newRep(t: number) {
-    return new RepStats(t, this.common.faultMinFrames);
+    return new RepStats(t, this.minFrames);
   }
 
   private snapshot(partial: Partial<AnalysisResult>): AnalysisResult {
@@ -247,18 +326,24 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     };
   }
 
-  update(frame: PoseFrame | null, info: { hidden?: boolean } = {}): AnalysisResult {
-    if (!frame) {
+  update(input: PoseFrame | null, info: { hidden?: boolean } = {}): AnalysisResult {
+    if (!input) {
       if (info.hidden) this.turn.hide(this.phase === "PULL" || this.phase === "TOP" || this.phase === "LOWER");
       this.tracker.clearLive();
       return this.snapshot({ tracking: false, trackingMessage: "Không phát hiện người trong khung hình" });
     }
+    // A rolled camera tilts "up" in the image: level the frame first (offline, when the roll is known).
+    const frame = this.ctx ? levelFrame(input, this.ctx.rollDeg) : input;
 
     const { image: im, world: w, aspect, timestamp: t } = frame;
     const minVis = this.common.minVisibility;
     const leftOk = allVisible(im, armIdx("left"), minVis);
     const rightOk = allVisible(im, armIdx("right"), minVis);
-    const chin = chinY(im, minVis);
+    const hipsOk = allVisible(im, [LM.LEFT_HIP, LM.RIGHT_HIP], minVis);
+    const hipMidI = midpoint(im[LM.LEFT_HIP], im[LM.RIGHT_HIP]);
+    const shoulderMidI = midpoint(im[LM.LEFT_SHOULDER], im[LM.RIGHT_SHOULDER]);
+    const torsoLenI = imageDistance(shoulderMidI, hipMidI, aspect);
+    const chin = chinY(im, minVis, this.cfg, hipsOk ? torsoLenI : NaN, shoulderMidI.y);
 
     if ((!leftOk && !rightOk) || !chin) {
       this.tracker.clearLive();
@@ -269,7 +354,8 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     }
 
     // ---- measurements -------------------------------------------------------
-    const view = this.viewTracker.update(frame);
+    // Offline the view is fixed for the clip; frame by frame it is tracked.
+    const view = this.ctx ? this.ctx.view : this.viewTracker.update(frame);
     this.lastT = t;
     this.lastView = view;
     const elbowOf = (s: Side) => jointAngle(w[SIDE[s].shoulder], w[SIDE[s].elbow], w[SIDE[s].wrist]);
@@ -279,12 +365,14 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
 
     const sides: Side[] = [...(leftOk ? (["left"] as const) : []), ...(rightOk ? (["right"] as const) : [])];
     const avgY = (pick: (s: Side) => number) => sides.reduce((sum, s) => sum + im[pick(s)].y, 0) / sides.length;
-    // No marked bar yet (docs/technical-plan.md §4.4): the bar is guessed from the wrists.
-    const barY = avgY((s) => SIDE[s].wrist);
+    // No marked bar yet (docs/technical-plan.md §4.4): the bar is guessed from where the hands grip.
+    const grips = sides.map((s) => gripY(im, s, minVis, aspect, this.cfg));
+    const barY = grips.reduce((sum, g) => sum + g.y, 0) / grips.length;
+    const barSource = grips.some((g) => g.source === "knuckles") ? "knuckles" : "wrist";
     const shoulderY = avgY((s) => SIDE[s].shoulder);
-    // Hanging from a bar: wrists clearly above the head, not just above the shoulders
-    // (arms held out sideways would otherwise pass).
-    const hanging = barY < chin.y - (shoulderY - chin.y);
+    // Hanging from a bar: hands above the head, not just above the shoulders (arms held out
+    // sideways would otherwise pass). Not tied to the chin estimate, which can be rough.
+    const hanging = barY < headY(im, minVis);
     // Hands down by the body: wrists below the middle of the torso (never true on the bar, even at the top).
     const hipYs = sides.map((s) => SIDE[s].hip).filter((i) => isVisible(im[i], minVis));
     const offBar = hipYs.length > 0 && barY > shoulderY + 0.5 * (hipYs.reduce((sum, i) => sum + im[i].y, 0) / hipYs.length - shoulderY);
@@ -292,10 +380,6 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     const chinAboveBar = barY - chin.y;
     const chinOver = chinAboveBar > this.cfg.chinOverBarMargin;
     const wristVis = (im[LM.LEFT_WRIST].visibility + im[LM.RIGHT_WRIST].visibility) / 2;
-
-    const hipsOk = allVisible(im, [LM.LEFT_HIP, LM.RIGHT_HIP], minVis);
-    const hipMidI = midpoint(im[LM.LEFT_HIP], im[LM.RIGHT_HIP]);
-    const torsoLenI = imageDistance(midpoint(im[LM.LEFT_SHOULDER], im[LM.RIGHT_SHOULDER]), hipMidI, aspect);
 
     const hipAngleOf = (s: Side) =>
       allVisible(im, [SIDE[s].shoulder, SIDE[s].hip, SIDE[s].knee], minVis)
@@ -317,7 +401,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     };
 
     this.bestHang.push(hanging ? elbow : NaN);
-    if (this.offBarFrames >= this.common.faultMinFrames && this.phase !== "SETUP") {
+    if (this.offBarFrames >= this.minFrames && this.phase !== "SETUP") {
       // Let go of the bar: whatever rep was going ends here, and a new set starts from SETUP.
       finished = this.closeOpenRep();
       lockoutResolved = this.resolveLockout();
@@ -333,7 +417,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
         // How straight the arms got is judged separately (lockout verdict).
         this.setupHangFrames = hanging ? this.setupHangFrames + 1 : 0;
         this.hangMaxElbow = hanging ? Math.max(this.hangMaxElbow, elbow) : 0;
-        if (this.setupHangFrames >= this.common.faultMinFrames) this.phase = "HANG";
+        if (this.setupHangFrames >= this.minFrames) this.phase = "HANG";
         break;
       case "HANG":
         this.hangMaxElbow = Math.max(this.hangMaxElbow, elbow);
@@ -369,7 +453,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
           this.pending = {
             repIndex: finished.index,
             since: t,
-            elbow: new SustainedMax(this.common.faultMinFrames),
+            elbow: new SustainedMax(this.minFrames),
             wristVisSum: 0,
             frames: 0,
           };
@@ -460,12 +544,13 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
         hanging,
         chinOver,
         chinSource: chin.source,
-        barSource: "wrists",
+        barSource,
         "chinY - barY": round(chin.y - barY, 3),
         reachedTop: r.reachedTop,
         hipSwing: round(hipSwing, 2),
         hipAngle: round(hipAngle),
-        viewYaw: round(this.viewTracker.yaw),
+        viewYaw: round(this.ctx ? this.ctx.yaw : this.viewTracker.yaw),
+        rollDeg: this.ctx ? round(this.ctx.rollDeg) : "—",
         wristVis: round(wristVis, 2),
         lockoutPending: this.pending !== null,
       },
@@ -478,10 +563,12 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     const F = PULLUP_FAULTS;
     const strict = c.mode === "strict";
 
-    let chin = judge(F.chinNotOver, r.chinAboveBar.value, c.chinOverBarMargin, c.chinBand, false);
+    // Ears / nose are a rough chin proxy (filmed from behind, or 3D poses without a mouth):
+    // a wider band, so only clear cases pass or fail, and less confidence.
+    const roughChin = r.frames > 0 && r.mouthFrames / r.frames < 0.5;
+    let chin = judge(F.chinNotOver, r.chinAboveBar.value, c.chinOverBarMargin, c.chinBand * (roughChin ? c.roughChinBand : 1), false);
     chin = softenVerdict(chin, c.barFromWristsConfidence);
-    // Ears / nose are a rough chin proxy (filmed from behind): trust it less.
-    if (r.frames > 0 && r.mouthFrames / r.frames < 0.5) chin = softenVerdict(chin, 0.6);
+    if (roughChin) chin = softenVerdict(chin, 0.6);
     if (this.topHidden()) chin = hiddenTurnVerdict(chin);
 
     const momentum = (def: FaultDef, measured: () => FaultVerdict) =>

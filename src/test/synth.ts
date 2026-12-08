@@ -111,22 +111,33 @@ export interface PullupPose {
   /** Turn the front-view pose by this many degrees (overrides `view`). */
   yaw?: number;
   wristVis?: number; // wrist visibility (the bar often hides the hands)
+  /** No mouth points, like SAM 3D Body exports (chin falls back to the ears). */
+  noMouth?: boolean;
+  /** Knuckle points not seen (bar guessed from wrists + forearm). */
+  noKnuckles?: boolean;
 }
 
+/**
+ * Hanging from a bar at y = BAR (overhand grip): the knuckles (index / pinky
+ * points) are on the bar, the wrist a hand's length (7 cm) below it.
+ * Forearm 22 cm, upper arm 32 cm: the chin clears the bar below ~59° elbow.
+ */
 export function pullupFrame(p: PullupPose, t: number): PoseFrame {
-  const F = 0.28, U = 0.28, BAR = -0.8;
+  const F = 0.22, U = 0.32, BAR = -0.8, HAND = 0.07;
   const pts: Partial<Record<number, V3>> = {};
   const shoulders: V3[] = [];
   for (const side of [1, -1]) {
     const isLeft = side === 1;
     const theta = (isLeft ? p.elbow : (p.elbowR ?? p.elbow)) * DEG;
-    const wrist: V3 = [0.4 * side, BAR, 0];
+    const wrist: V3 = [0.4 * side, BAR + HAND, 0];
     const elbow = add(wrist, [0, F, 0]);
     const shoulder = add(elbow, [-U * Math.sin(theta) * side, -U * Math.cos(theta), 0]);
     shoulders.push(shoulder);
     pts[isLeft ? LM.LEFT_WRIST : LM.RIGHT_WRIST] = wrist;
     pts[isLeft ? LM.LEFT_ELBOW : LM.RIGHT_ELBOW] = elbow;
     pts[isLeft ? LM.LEFT_SHOULDER : LM.RIGHT_SHOULDER] = shoulder;
+    pts[isLeft ? LM.LEFT_INDEX : LM.RIGHT_INDEX] = [0.4 * side - 0.03 * side, BAR, 0];
+    pts[isLeft ? LM.LEFT_PINKY : LM.RIGHT_PINKY] = [0.4 * side + 0.03 * side, BAR, 0];
   }
   const shY = (shoulders[0][1] + shoulders[1][1]) / 2;
   const k = (p.kneeRaise ?? 0) * DEG;
@@ -137,15 +148,18 @@ export function pullupFrame(p: PullupPose, t: number): PoseFrame {
     pts[isLeft ? LM.LEFT_HIP : LM.RIGHT_HIP] = hip;
     pts[isLeft ? LM.LEFT_KNEE : LM.RIGHT_KNEE] = knee;
   }
-  pts[LM.NOSE] = [0, shY - 0.22, 0];
-  pts[LM.MOUTH_LEFT] = [0.03, shY - 0.18, 0];
-  pts[LM.MOUTH_RIGHT] = [-0.03, shY - 0.18, 0];
-  pts[LM.LEFT_EAR] = [0.07, shY - 0.21, 0];
-  pts[LM.RIGHT_EAR] = [-0.07, shY - 0.21, 0];
+  // Adult face: ears ~2 cm above the nose tip, mouth 3 cm below it, chin ~4.5 cm below the mouth (not a landmark).
+  pts[LM.NOSE] = [0, shY - 0.2, -0.1];
+  pts[LM.MOUTH_LEFT] = [0.025, shY - 0.17, -0.08];
+  pts[LM.MOUTH_RIGHT] = [-0.025, shY - 0.17, -0.08];
+  pts[LM.LEFT_EAR] = [0.075, shY - 0.22, 0];
+  pts[LM.RIGHT_EAR] = [-0.075, shY - 0.22, 0];
   // Side view: forward (−z) now points along +x in the image.
   if (p.yaw !== undefined) turn(pts, p.yaw);
   else if (p.view === "side") turn(pts, 90);
-  const vis = p.wristVis === undefined ? {} : { [LM.LEFT_WRIST]: p.wristVis, [LM.RIGHT_WRIST]: p.wristVis };
+  const vis: Partial<Record<number, number>> = p.wristVis === undefined ? {} : { [LM.LEFT_WRIST]: p.wristVis, [LM.RIGHT_WRIST]: p.wristVis };
+  if (p.noMouth) vis[LM.MOUTH_LEFT] = vis[LM.MOUTH_RIGHT] = 0;
+  if (p.noKnuckles) for (const i of [LM.LEFT_INDEX, LM.RIGHT_INDEX, LM.LEFT_PINKY, LM.RIGHT_PINKY]) vis[i] = 0.1;
   return buildFrame(pts, t, { cx: 0.5, cy: 0.5, scale: 0.4 }, vis);
 }
 
@@ -175,5 +189,52 @@ export function placeInImage(f: PoseFrame, dx: number, scale = 1): PoseFrame {
   return {
     ...f,
     image: f.image.map((l) => ({ ...l, x: ax + (l.x - ax) * scale + dx, y: ay + (l.y - ay) * scale })),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Real-world disturbances: landmark noise, a rolled camera
+// ---------------------------------------------------------------------------
+
+/** Deterministic random numbers (Park–Miller), so noisy tests are reproducible. */
+export function seededRandom(seed: number) {
+  let x = Math.max(1, Math.floor(seed) % 2147483647);
+  const uniform = () => {
+    x = (x * 16807) % 2147483647;
+    return x / 2147483647;
+  };
+  const gauss = () => Math.sqrt(-2 * Math.log(uniform() + 1e-12)) * Math.cos(2 * Math.PI * uniform());
+  return { uniform, gauss };
+}
+
+/**
+ * Pose-model jitter: `sigma` meters on every world coordinate (depth `zFactor`×
+ * noisier, the weakest axis of single-camera 3D) and the same amount on the
+ * image (`imageScale` = image units per meter of the synthetic projection).
+ */
+export function withNoise(f: PoseFrame, sigma: number, random: ReturnType<typeof seededRandom>, imageScale = 0.4, zFactor = 3): PoseFrame {
+  const g = random.gauss;
+  return {
+    ...f,
+    world: f.world.map((l) => ({ ...l, x: l.x + g() * sigma, y: l.y + g() * sigma, z: l.z + g() * sigma * zFactor })),
+    image: f.image.map((l) => ({ ...l, x: l.x + (g() * sigma * imageScale) / f.aspect, y: l.y + g() * sigma * imageScale })),
+  };
+}
+
+/**
+ * The camera rolled by `deg` (clockwise in the picture for positive values):
+ * the image rotates about its centre and the camera-aligned world landmarks
+ * rotate about the viewing axis.
+ */
+export function rollCamera(f: PoseFrame, deg: number): PoseFrame {
+  const a = (deg * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  const k = f.aspect, cx = 0.5 * k, cy = 0.5;
+  return {
+    ...f,
+    image: f.image.map((l) => {
+      const X = l.x * k - cx, Y = l.y - cy;
+      return { ...l, x: (cx + X * c - Y * s) / k, y: cy + X * s + Y * c };
+    }),
+    world: f.world.map((l) => ({ ...l, x: l.x * c - l.y * s, y: l.x * s + l.y * c })),
   };
 }

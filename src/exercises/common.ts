@@ -155,11 +155,17 @@ export class SustainedMax {
  * in world coordinates, which are camera-aligned, so leaning forward in a
  * squat does not change it (an image width / torso length ratio would: the
  * torso foreshortens as it leans toward the camera).
+ *
+ * Each line gives its own yaw, folded to 0..90° (a line has no direction), and
+ * the two are averaged, weighted by how long the line looks from above. Adding
+ * the line vectors instead would need them pointing the same way, and seen
+ * side-on that depends on the sign of a near-zero sideways offset: 1 mm of noise
+ * could flip one of them and cancel the other out (side read as front).
  */
 export function bodyYaw(frame: PoseFrame): number {
   const w = frame.world;
-  let x = 0;
-  let z = 0;
+  let sum = 0;
+  let weight = 0;
   for (const [l, r] of [
     [LM.LEFT_SHOULDER, LM.RIGHT_SHOULDER],
     [LM.LEFT_HIP, LM.RIGHT_HIP],
@@ -168,13 +174,10 @@ export function bodyYaw(frame: PoseFrame): number {
     const dz = w[l].z - w[r].z;
     const len = Math.hypot(dx, dz);
     if (len < 1e-6) continue;
-    // Fold the line onto one half-plane so shoulders and hips add up whatever the sign.
-    const sign = dx < 0 || (dx === 0 && dz < 0) ? -1 : 1;
-    x += (sign * dx) / len;
-    z += (sign * dz) / len;
+    sum += len * ((Math.atan2(Math.abs(dz), Math.abs(dx)) * 180) / Math.PI);
+    weight += len;
   }
-  if (x === 0 && z === 0) return NaN;
-  return (Math.atan2(Math.abs(z), Math.abs(x)) * 180) / Math.PI;
+  return weight > 0 ? sum / weight : NaN;
 }
 
 /**

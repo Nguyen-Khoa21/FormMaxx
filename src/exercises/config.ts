@@ -6,8 +6,14 @@
 export const COMMON_CONFIG = {
   /** Landmark visibility below this is treated as "not seen". */
   minVisibility: 0.5,
-  /** A fault must be present this many consecutive frames before it shows. */
+  /**
+   * A fault must be present this many consecutive frames before it shows, and a
+   * per-rep extreme must be held this long. Used as is when the frame rate is
+   * unknown (frame by frame); offline, `sustainMs` sets it from the frame rate.
+   */
   faultMinFrames: 3,
+  /** How long (ms) a per-rep extreme must be held to count: the same at 15, 30 or 120 fps. */
+  sustainMs: 100,
   /** Max reps kept in history. */
   historyLimit: 50,
 };
@@ -55,6 +61,21 @@ export const TRACKING_CONFIG = {
   mixedUpWindowMs: 500,
   /** Mixed-up frames come in bursts: frames between two of them less than this far apart (ms) aren't trusted either. */
   mixedUpGapMs: 200,
+};
+
+/**
+ * Looking at the whole clip before judging (exercises/calibrate.ts).
+ */
+export const CALIBRATION_CONFIG = {
+  /** Upright frames needed to estimate the camera roll at all. */
+  rollMinFrames: 10,
+  /**
+   * The upright body axis leans this much from posture alone (shoulders a bit
+   * ahead of the ankles, a bar on the back): a tilt this small is not corrected.
+   */
+  rollDeadzoneDeg: 2,
+  /** A larger tilt than this is not a camera roll we trust (wrong upright frames). */
+  rollMaxDeg: 12,
 };
 
 export type BarPosition = "none" | "high" | "low";
@@ -160,8 +181,28 @@ export const PULLUP_CONFIG = {
   /** Chin height above the bar line (fraction of image height) needed at the top. */
   chinOverBarMargin: 0.0,
   chinBand: 0.015,
-  /** The bar is guessed from the wrists: shrink confidence towards 0.5 by this factor. */
+  /** The bar is guessed from the hands (not marked): shrink confidence towards 0.5 by this factor. */
   barFromWristsConfidence: 0.8,
+  /**
+   * Where the hands hold the bar. An overhand grip holds it at about the knuckles
+   * (MediaPipe's index / pinky points), roughly a hand's length above the wrist.
+   * Knuckle points farther than this many forearm lengths from the wrist are misplaced and ignored...
+   */
+  maxKnuckleFromWrist: 0.7,
+  /** ...and without them the grip is this many forearm lengths beyond the wrist (wrist→knuckles ≈ 9 cm, forearm ≈ 26 cm). */
+  gripFromWrist: 0.35,
+  /**
+   * Chin from the face: about 1.5 nose→mouth distances below the mouth (adult
+   * face: nose tip→mouth ≈ 3 cm, mouth→chin ≈ 4.5 cm). Scales with the face, so
+   * tilting the head back changes both alike.
+   */
+  chinFromMouth: 1.5,
+  /** No mouth (seen from behind, or SAM 3D Body, which has no mouth points): chin ≈ ears + this many torso lengths (≈ 11 cm)... */
+  chinBelowEarTorso: 0.22,
+  /** ...or ≈ nose + this many torso lengths (≈ 7 cm). */
+  chinBelowNoseTorso: 0.14,
+  /** Ears / nose only give a rough chin: the uncertainty band is this many times wider. */
+  roughChinBand: 1.5,
 
   /** Lockout at the bottom: elbow FLEXION left (degrees, 0 = straight). */
   lockoutElbowFlexion: 25,

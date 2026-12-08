@@ -1,6 +1,7 @@
 import { angleFromVertical, imageDistance, imageDx, jointAngle, midpoint, signedFppa } from "../geometry/angles";
 import { LM, SIDE, type Side } from "../pose/landmarks";
 import type { PoseFrame } from "../pose/types";
+import { baseContext, framesFor, levelFrame } from "./calibrate";
 import {
   allVisible,
   failsOf,
@@ -24,6 +25,7 @@ import type {
   AnalysisResult,
   AngleReading,
   CameraView,
+  ClipContext,
   ExerciseAnalyzer,
   FaultDef,
   FaultVerdict,
@@ -74,6 +76,11 @@ export const SQUAT_FAULTS = {
 const FLASH_MS = 1500;
 
 const legIdx = (s: Side) => [SIDE[s].hip, SIDE[s].knee, SIDE[s].ankle];
+
+const mean2 = (pts: { x: number; y: number }[]) => ({
+  x: pts.reduce((a, p) => a + p.x, 0) / pts.length,
+  y: pts.reduce((a, p) => a + p.y, 0) / pts.length,
+});
 
 /** Per-rep measurements, reset when a new rep starts. */
 class RepStats {
@@ -129,6 +136,10 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
   private pending: PendingLockout | null = null;
   private lastT = 0;
   private lastView: CameraView = "front";
+  /** Set by prepare() (offline): view, side facing the camera, camera roll and frame rate of the clip. */
+  private ctx: ClipContext | null = null;
+  /** Frames a per-rep extreme / live fault must last (from the frame rate once known). */
+  private minFrames: number;
 
   // standing baselines, learned at the top
   private heelBaseline: number | null = null;
@@ -139,9 +150,34 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
   constructor(cfg: Partial<SquatConfig> = {}, common: Partial<CommonConfig> = {}) {
     this.cfg = { ...SQUAT_CONFIG, ...cfg };
     this.common = { ...COMMON_CONFIG, ...common };
-    this.tracker = new FaultTracker(this.common.faultMinFrames);
+    this.minFrames = this.common.faultMinFrames;
+    this.tracker = new FaultTracker(this.minFrames);
     this.viewTracker = new ViewTracker(this.cfg.frontMaxYaw, this.cfg.sideMinYaw);
     this.rep = this.newRep(0);
+  }
+
+  prepare(frames: ReadonlyArray<PoseFrame | null>): ClipContext {
+    const minVis = this.common.minVisibility;
+    this.ctx = baseContext(frames, {
+      frontMaxYaw: this.cfg.frontMaxYaw,
+      sideMinYaw: this.cfg.sideMinYaw,
+      joints: legIdx,
+      // Standing straight: ankles → shoulders is close to vertical.
+      upright: (f) => {
+        const { image: im, world: w } = f;
+        const legs = (["left", "right"] as const).filter((s) => allVisible(im, legIdx(s), minVis));
+        if (!legs.length) return null;
+        const knee = legs.reduce((a, s) => a + jointAngle(w[SIDE[s].hip], w[SIDE[s].knee], w[SIDE[s].ankle]), 0) / legs.length;
+        if (!(knee >= this.cfg.standAngle)) return null;
+        const ankles = [LM.LEFT_ANKLE, LM.RIGHT_ANKLE].filter((i) => im[i].visibility >= minVis).map((i) => im[i]);
+        const shoulders = [LM.LEFT_SHOULDER, LM.RIGHT_SHOULDER].filter((i) => im[i].visibility >= minVis).map((i) => im[i]);
+        return ankles.length && shoulders.length ? { bottom: mean2(ankles), top: mean2(shoulders) } : null;
+      },
+    });
+    this.minFrames = framesFor(this.common.sustainMs, this.ctx.frameMs);
+    this.tracker = new FaultTracker(this.minFrames);
+    this.rep = this.newRep(0);
+    return this.ctx;
   }
 
   finish(): RepRecord[] {
@@ -170,14 +206,16 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     this.pending = null;
     this.lastT = 0;
     this.lastView = "front";
+    this.ctx = null;
+    this.minFrames = this.common.faultMinFrames;
+    this.tracker = new FaultTracker(this.minFrames);
     this.rep = this.newRep(0);
-    this.tracker.reset();
     this.viewTracker.reset();
     this.turn.reset();
   }
 
   private newRep(t: number) {
-    return new RepStats(t, this.common.faultMinFrames);
+    return new RepStats(t, this.minFrames);
   }
 
   private snapshot(partial: Partial<AnalysisResult>): AnalysisResult {
@@ -195,12 +233,14 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     };
   }
 
-  update(frame: PoseFrame | null, info: { hidden?: boolean } = {}): AnalysisResult {
-    if (!frame) {
+  update(input: PoseFrame | null, info: { hidden?: boolean } = {}): AnalysisResult {
+    if (!input) {
       if (info.hidden) this.turn.hide(this.phase === "DESCENT" || this.phase === "BOTTOM" || this.phase === "ASCENT");
       this.tracker.clearLive();
       return this.snapshot({ tracking: false, trackingMessage: "Không phát hiện người trong khung hình" });
     }
+    // A rolled camera tilts "down" in the image: level the frame first (offline, when the roll is known).
+    const frame = this.ctx ? levelFrame(input, this.ctx.rollDeg) : input;
 
     const { image: im, world: w, aspect, timestamp: t } = frame;
     const minVis = this.common.minVisibility;
@@ -216,24 +256,26 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     }
 
     // ---- measurements -------------------------------------------------------
-    const view = this.viewTracker.update(frame);
+    // Offline the view is fixed for the clip; frame by frame it is tracked.
+    const view = this.ctx ? this.ctx.view : this.viewTracker.update(frame);
     this.lastT = frame.timestamp;
     this.lastView = view;
     const kneeOf = (s: Side) => jointAngle(w[SIDE[s].hip], w[SIDE[s].knee], w[SIDE[s].ankle]);
     const kneeL = leftOk ? kneeOf("left") : NaN;
     const kneeR = rightOk ? kneeOf("right") : NaN;
-    const knee = leftOk && rightOk ? (kneeL + kneeR) / 2 : leftOk ? kneeL : kneeR;
-    const kneeFlexion = 180 - knee;
 
+    const preferred = this.ctx?.primarySide;
     const primary: Side =
       leftOk && rightOk
-        ? meanVisibility(im, legIdx("left")) >= meanVisibility(im, legIdx("right"))
-          ? "left"
-          : "right"
+        ? preferred ?? (meanVisibility(im, legIdx("left")) >= meanVisibility(im, legIdx("right")) ? "left" : "right")
         : leftOk
           ? "left"
           : "right";
     const P = SIDE[primary];
+    // Both legs averaged even side-on: on noisy poses that halves the jitter that
+    // could fake a rep; whether the far leg's guessed pose is worse is for the eval set to show.
+    const knee = leftOk && rightOk ? (kneeL + kneeR) / 2 : leftOk ? kneeL : kneeR;
+    const kneeFlexion = 180 - knee;
 
     const shoulderMidW = midpoint(w[LM.LEFT_SHOULDER], w[LM.RIGHT_SHOULDER]);
     const hipMidW = midpoint(w[LM.LEFT_HIP], w[LM.RIGHT_HIP]);
@@ -305,8 +347,8 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
           this.pending = {
             repIndex: finished.index,
             since: t,
-            knee: new SustainedMax(this.common.faultMinFrames),
-            hip: new SustainedMax(this.common.faultMinFrames),
+            knee: new SustainedMax(this.minFrames),
+            hip: new SustainedMax(this.minFrames),
             view,
           };
           this.phase = "TOP";
@@ -403,7 +445,8 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
         torsoLean: round(torsoLean),
         shinLean: round(shinLean),
         torsoMinusShin: round(torsoMinusShin),
-        viewYaw: round(this.viewTracker.yaw),
+        viewYaw: round(this.ctx ? this.ctx.yaw : this.viewTracker.yaw),
+        rollDeg: this.ctx ? round(this.ctx.rollDeg) : "—",
         fppaL: round(fppa.left),
         fppaR: round(fppa.right),
         fppaIncrease: Number.isFinite(fppaIncrease) ? round(fppaIncrease) : "—",

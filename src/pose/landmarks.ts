@@ -51,6 +51,9 @@ export const SIDE = {
     heel: LM.LEFT_HEEL,
     foot: LM.LEFT_FOOT_INDEX,
     ear: LM.LEFT_EAR,
+    /** Knuckle points (BlazePose: index / pinky first knuckle). */
+    index: LM.LEFT_INDEX,
+    pinky: LM.LEFT_PINKY,
   },
   right: {
     shoulder: LM.RIGHT_SHOULDER,
@@ -62,6 +65,8 @@ export const SIDE = {
     heel: LM.RIGHT_HEEL,
     foot: LM.RIGHT_FOOT_INDEX,
     ear: LM.RIGHT_EAR,
+    index: LM.RIGHT_INDEX,
+    pinky: LM.RIGHT_PINKY,
   },
 } as const;
 

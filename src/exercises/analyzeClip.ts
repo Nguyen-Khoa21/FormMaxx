@@ -1,6 +1,6 @@
 import type { PoseFrame } from "../pose/types";
 import { TRACKING_CONFIG } from "./config";
-import type { AnalysisResult, ExerciseAnalyzer, RepRecord } from "./types";
+import type { AnalysisResult, ClipContext, ExerciseAnalyzer, RepRecord } from "./types";
 
 export interface ClipAnalysis {
   /** Analyzer state after each frame — what to show when the video is paused on that frame. */
@@ -9,6 +9,8 @@ export interface ClipAnalysis {
   history: RepRecord[];
   reps: number;
   partialReps: number;
+  /** How the clip was filmed, as found from all of its frames before judging (view, camera roll, frame rate). */
+  context: ClipContext;
 }
 
 export interface Occlusion {
@@ -46,9 +48,13 @@ function markOccludedReps(history: RepRecord[], occ: Occlusion): RepRecord[] {
   });
 }
 
-/** Run an analyzer over a whole clip, frame by frame, from a fresh state. */
+/**
+ * Run an analyzer over a whole clip from a fresh state: first a look at every
+ * frame (camera view, camera roll, frame rate — fixed for the clip), then frame by frame.
+ */
 export function analyzeClip(analyzer: ExerciseAnalyzer, frames: ReadonlyArray<PoseFrame | null>, occlusion?: Occlusion): ClipAnalysis {
   analyzer.reset();
+  const context = analyzer.prepare(frames);
   const perFrame = frames.map((f, i) => analyzer.update(f, { hidden: !f && !!occlusion?.flags[i] }));
   const finished = analyzer.finish();
   const history = occlusion ? markOccludedReps(finished, occlusion) : finished;
@@ -61,5 +67,6 @@ export function analyzeClip(analyzer: ExerciseAnalyzer, frames: ReadonlyArray<Po
     history,
     reps: (last?.reps ?? 0) + closedAtEnd.filter((r) => r.counted).length,
     partialReps: (last?.partialReps ?? 0) + closedAtEnd.filter((r) => !r.counted).length,
+    context,
   };
 }

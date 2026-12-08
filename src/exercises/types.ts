@@ -80,8 +80,36 @@ export interface AnalysisResult {
   debug: Record<string, number | string | boolean>;
 }
 
+/**
+ * What the whole clip says about how it was filmed (exercises/calibrate.ts).
+ * Decided once before any rep is judged, so it can't flicker between frames.
+ */
+export interface ClipContext {
+  /** One camera view for the whole set (median body yaw). */
+  view: CameraView;
+  /** Median body yaw, degrees (0 = facing the camera, 90 = side-on). */
+  yaw: number;
+  /** The side the model saw best (the side facing the camera in a side view). */
+  primarySide: "left" | "right";
+  /** Camera roll (degrees) undone before measuring; 0 = level or not corrected. */
+  rollDeg: number;
+  /** Tilt of the upright body axis that was measured (NaN = too few upright frames). */
+  measuredRollDeg: number;
+  /** Upright frames the roll was measured on. */
+  rollFrames: number;
+  /** Time between frames, ms. */
+  frameMs: number;
+}
+
 export interface ExerciseAnalyzer {
   readonly id: ExerciseId;
+  /**
+   * Offline: look at the whole clip before the frame-by-frame pass (call after
+   * reset()). Fixes the camera view, the side facing the camera, the camera roll
+   * and the frame rate for this clip. Without it, the view is tracked frame by
+   * frame and nothing is levelled.
+   */
+  prepare(frames: ReadonlyArray<PoseFrame | null>): ClipContext;
   /**
    * Pass `null` when no person was detected in the frame, with `hidden` when
    * that is because someone else is in front of the athlete.
