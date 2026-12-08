@@ -60,5 +60,13 @@ Uploading a clip in the app shows MediaPipe's result at once and sends the clip
 here in the background; when SAM 3D Body is done the app switches to it and
 lists what changed (e.g. "Rep 1 · Kéo lệch tay: lỗi → đạt"). One clip at a time,
 results cached in `jobs/cache/` by the clip's hash. Default `--mode body`
-(~1 s/frame on an M1 Pro); `full` adds hand refinement (~4 s/frame). A deployed
+(~1 s/frame on an M1 Pro); `full` adds hand refinement (~4 s/frame).
+
+Speed: by default the service models ~15 frames per second of video
+(`--stride 0`; every 2nd frame of a 30 fps clip) and the app interpolates the
+frames in between, and on Apple GPUs the ViT backbone runs in float16 instead
+of the checkpoint's bfloat16 (~30% faster backbone). Where the time goes per
+modelled frame (body mode, M1 Pro): backbone ~0.4–0.6 s, MHR skeleton on the
+CPU ~0.3 s (float64, not supported by MPS), the rest ~0.2 s. An NVIDIA GPU is
+the next big step. A deployed
 page only uses it when built with `VITE_POSE3D_URL`.

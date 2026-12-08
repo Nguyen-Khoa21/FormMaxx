@@ -29,6 +29,25 @@ describe("parsePoseFile", () => {
     expect(clip.candidates[1][0].world[0].visibility).toBe(1);
   });
 
+  it("interpolates skipped frames between computed ones", () => {
+    const a = toRows(squatFrame({ knee: 170 }, 0));
+    const b = toRows(squatFrame({ knee: 90 }, 0));
+    const clip = parsePoseFile(file([{ i: 0, ...a }, { i: 2, ...b }], { frameCount: 3 }));
+    const mid = clip.candidates[1][0];
+    const k = 25; // left knee
+    expect(mid.world[k].y).toBeCloseTo((a.world[k][1] + b.world[k][1]) / 2);
+    expect(mid.image[k].x).toBeCloseTo((a.image[k][0] + b.image[k][0]) / 2);
+    expect(clip.candidates[2][0].world[k].y).toBeCloseTo(b.world[k][1]);
+  });
+
+  it("does not interpolate across long gaps or frames without a pose", () => {
+    const a = toRows(squatFrame({ knee: 170 }, 0));
+    const b = toRows(squatFrame({ knee: 90 }, 0));
+    const long = parsePoseFile(file([{ i: 0, ...a }, { i: 20, ...b }], { frameCount: 21 }));
+    expect(long.candidates[5][0].world[25].y).toBeCloseTo(a.world[25][1]); // nearest
+    expect(long.candidates[15][0].world[25].y).toBeCloseTo(b.world[25][1]);
+  });
+
   it("rejects files that are not exported poses", () => {
     expect(() => parsePoseFile("not json")).toThrow(/JSON/);
     expect(() => parsePoseFile(JSON.stringify({ format: "other" }))).toThrow(/định dạng/);
