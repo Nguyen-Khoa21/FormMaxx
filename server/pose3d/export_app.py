@@ -9,6 +9,12 @@ so the existing analyzers run on them unchanged:
 - world: meters, origin between the hips, y down, z away from the camera
 SAM 3D Body's camera frame (OpenCV: x right, y down, z forward) matches
 MediaPipe's world axes, so its points are only re-centred on the hips.
+
+SAM 3D Body has no per-point confidence: it always returns a whole body, hidden
+parts included. Visibility therefore comes from MediaPipe on the same frame
+(run_clip.py runs both, on the same person), so a wrist hidden by the bar or a
+leg hidden behind the body still reads as hidden and the analyzers answer
+"uncertain" instead of judging a guessed joint.
 """
 
 from __future__ import annotations
@@ -20,6 +26,8 @@ from pathlib import Path
 import numpy as np
 
 FORMAT = "formmaxx-pose-v1"
+# Bump when the same run_clip result would convert differently (api.py keys its cache on it).
+EXPORT_REVISION = 2
 
 # MediaPipe landmark index → MHR70 keypoint name. None = SAM 3D Body has no such point.
 # Hand points are approximate (MediaPipe's are on the knuckles); no analyzer uses them.
@@ -44,10 +52,28 @@ MP33_FROM_MHR70: list[str | None] = [
 assert len(MP33_FROM_MHR70) == 33
 
 LEFT_HIP, RIGHT_HIP = 23, 24
+LEFT_SHOULDER, RIGHT_SHOULDER = 11, 12
 SAM_VISIBILITY = 0.99  # the model always returns a full body; it has no per-point confidence
 # …including parts outside the picture (legs below the frame, head above it), which are guesses.
 OUT_OF_FRAME_VISIBILITY = 0.2
 FRAME_MARGIN = 0.02
+# MediaPipe's pose is the same person as SAM's if their hip centres are this close (torso lengths).
+SAME_PERSON_TORSOS = 0.6
+
+
+def mediapipe_visibility(rec: dict, sam_img: np.ndarray, aspect: float) -> list[float] | None:
+    """MediaPipe's per-landmark visibility on this frame, if its pose is the same person as SAM's."""
+    m = rec.get("mediapipe")
+    if not m or "visibility" not in m or "image" not in m:
+        return None
+    scale = np.array([aspect, 1.0])
+    mp_img = np.asarray(m["image"], dtype=float)[:, :2] * scale
+    sam = sam_img * scale
+    hips_sam = sam[[LEFT_HIP, RIGHT_HIP]].mean(0)
+    torso = float(np.linalg.norm(sam[[LEFT_SHOULDER, RIGHT_SHOULDER]].mean(0) - hips_sam))
+    if torso <= 0 or np.linalg.norm(mp_img[[LEFT_HIP, RIGHT_HIP]].mean(0) - hips_sam) > SAME_PERSON_TORSOS * torso:
+        return None
+    return [float(v) for v in m["visibility"]]
 
 
 def sam_frame(rec: dict, names: list[str], width: int, height: int) -> dict | None:
@@ -62,7 +88,11 @@ def sam_frame(rec: dict, names: list[str], width: int, height: int) -> dict | No
     world = world - (world[LEFT_HIP] + world[RIGHT_HIP]) / 2
     img = kp2d[pick] / np.array([width, height])
     inside = np.all((img >= -FRAME_MARGIN) & (img <= 1 + FRAME_MARGIN), axis=1)
-    vis = [0.0 if n is None else SAM_VISIBILITY if ok else OUT_OF_FRAME_VISIBILITY for n, ok in zip(MP33_FROM_MHR70, inside)]
+    seen = mediapipe_visibility(rec, img, width / height)
+    vis = [
+        0.0 if n is None else OUT_OF_FRAME_VISIBILITY if not ok else min(SAM_VISIBILITY, seen[k]) if seen else SAM_VISIBILITY
+        for k, (n, ok) in enumerate(zip(MP33_FROM_MHR70, inside))
+    ]
     return {
         "image": [[round(x, 5), round(y, 5), round(z, 4), v] for (x, y), z, v in zip(img, world[:, 2], vis)],
         "world": [[round(x, 4), round(y, 4), round(z, 4)] for x, y, z in world],

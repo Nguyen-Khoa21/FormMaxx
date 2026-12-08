@@ -201,7 +201,7 @@ def create_app(service: Service, origins: list[str]) -> FastAPI:
         if size == 0:
             dest.unlink(missing_ok=True)
             raise HTTPException(400, "File rỗng.")
-        key = f"{h.hexdigest()[:24]}-{service.mode}-s{service.stride or 'auto'}-fp16"
+        key = f"{h.hexdigest()[:24]}-{service.mode}-s{service.stride or 'auto'}-fp16-x{export_app.EXPORT_REVISION}"
         job = service.submit(video.filename or dest.name, dest, key)
         return job.view(service.position(job))
 

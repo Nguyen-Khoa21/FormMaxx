@@ -33,6 +33,15 @@ CPU). Checked against a CPU-only run: keypoints within 1.5 mm, angles within 0.2
 M1 Pro (32 GB): ~1 s/frame `--mode body`, ~3.8 s/frame `--mode full`, ~6 GB RAM;
 CPU only is ~21 s/frame.
 
+SAM 3D Body has no per-point confidence, so the export takes each point's
+visibility from MediaPipe on the same frame (same person): a wrist hidden by
+the bar still reads as hidden and the app says "uncertain" instead of judging a
+guessed joint. Test the exporter (no model needed):
+
+```bash
+python3 -m unittest discover -s server/pose3d -p "test_*.py"
+```
+
 No person detector is installed (detectron2 is hard to build off CUDA): the
 person box comes from MediaPipe, else from the previous frame.
 
