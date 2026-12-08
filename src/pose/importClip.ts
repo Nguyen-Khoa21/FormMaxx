@@ -49,6 +49,28 @@ function landmarks(rows: unknown, width: number, what: string, frame: number): L
   });
 }
 
+type Pose = { image: Landmark[]; world: Landmark[] };
+
+/** Longest run of skipped frames (in video frames) that is filled by interpolation. */
+const MAX_INTERP_GAP = 8;
+
+const lerp = (a: Landmark, b: Landmark, w: number): Landmark => ({
+  x: a.x + (b.x - a.x) * w,
+  y: a.y + (b.y - a.y) * w,
+  z: a.z + (b.z - a.z) * w,
+  visibility: Math.min(a.visibility, b.visibility),
+});
+
+/**
+ * Pose between two computed frames. Joint motion between two samples ~1/15 s
+ * apart is close to linear: on real pull-up clips sampled every 2nd frame,
+ * joint angles of the in-between frames came out within ~0.5° on average of
+ * running the model on them (copying the nearest frame: ~2.7°).
+ */
+function lerpPose(a: Pose, b: Pose, w: number): Pose {
+  return { image: a.image.map((p, i) => lerp(p, b.image[i], w)), world: a.world.map((p, i) => lerp(p, b.world[i], w)) };
+}
+
 /** Parse an exported pose file into a clip with one entry per video frame. */
 export function parsePoseFile(text: string): ImportedClip {
   let data: PoseFile;
@@ -74,11 +96,18 @@ export function parsePoseFile(text: string): ImportedClip {
 
   // Every video frame takes the nearest computed frame (files may skip frames with --stride).
   // One person per frame (the exporter tracks a single athlete), or nobody.
+  // Frames the file skips (--stride) are interpolated between the computed frames around them;
+  // past either end, or next to a frame with no pose, the nearest computed frame is used.
   const candidates: PoseFrame[][] = Array.from({ length: Math.round(frameCount) }, () => []);
   let k = 0;
   for (let j = 0; j < candidates.length; j++) {
-    while (k + 1 < records.length && Math.abs(records[k + 1].i - j) < Math.abs(records[k].i - j)) k++;
-    const pose = records[k].pose;
+    while (k + 1 < records.length && records[k + 1].i <= j) k++;
+    const before = records[k];
+    const after = records[k + 1];
+    let pose: Pose | null;
+    if (before.i === j || !after || j < before.i) pose = before.pose;
+    else if (before.pose && after.pose && after.i - before.i <= MAX_INTERP_GAP) pose = lerpPose(before.pose, after.pose, (j - before.i) / (after.i - before.i));
+    else pose = j - before.i <= after.i - j ? before.pose : after.pose;
     if (pose) candidates[j] = [{ ...pose, timestamp: (j + 0.5) * frameDur, aspect }];
   }
 

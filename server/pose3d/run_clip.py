@@ -137,6 +137,15 @@ def r(x, nd=4):
     return np.round(np.asarray(x, dtype=float), nd).tolist()
 
 
+# Model the person at about this rate (auto stride); the app interpolates the frames in between.
+# On real pull-up clips, every 2nd frame of 30 fps gave the same per-rep verdicts as every frame.
+TARGET_FPS = 15.0
+
+
+def auto_stride(fps: float, target: float = TARGET_FPS) -> int:
+    return max(1, round(fps / target)) if fps > 0 else 1
+
+
 class Cancelled(Exception):
     pass
 
@@ -144,7 +153,14 @@ class Cancelled(Exception):
 class Runner:
     """Models loaded once; analyze() runs them on every frame of a video."""
 
-    def __init__(self, checkpoint_dir: Path = DEFAULT_CKPT, mediapipe_model: Path = DEFAULT_MP_MODEL, device: str | None = None, load_sam: bool = True):
+    def __init__(
+        self,
+        checkpoint_dir: Path = DEFAULT_CKPT,
+        mediapipe_model: Path = DEFAULT_MP_MODEL,
+        device: str | None = None,
+        load_sam: bool = True,
+        fp16: bool = True,
+    ):
         self.device = torch.device(device or ("mps" if torch.backends.mps.is_available() else "cpu"))
         self.mediapipe_model = Path(mediapipe_model)
         t0 = time.perf_counter()
@@ -152,10 +168,20 @@ class Runner:
         if load_sam:
             ckpt = Path(checkpoint_dir)
             model, cfg = load_sam_3d_body(str(ckpt / "model.ckpt"), device=self.device, mhr_path=str(ckpt / "assets" / "mhr_model.pt"))
+            if fp16 and self.device.type == "mps" and getattr(model, "backbone_dtype", None) == torch.bfloat16:
+                # The checkpoint runs its ViT backbone in bfloat16, which Apple GPUs run ~30% slower than
+                # float16 (0.61 vs 0.42 s/frame on an M1 Pro). Same weights, the model's own fp16 path;
+                # joint angles moved by ~0.1° on average.
+                model.cfg.defrost()
+                model.cfg.TRAIN.FP16_TYPE = "float16"
+                model.cfg.freeze()
+                model.convert_to_fp16()
+                model.backbone_dtype = torch.float16
             self.estimator = SAM3DBodyEstimator(sam_3d_body_model=model, model_cfg=cfg)
         self.load_s = time.perf_counter() - t0
 
     def analyze(self, video: Path, mode: str = "full", stride: int = 1, max_frames: int = 0, on_progress=None, should_stop=None, log=None) -> dict:
+        """stride: model every K-th frame; 0 = auto (about TARGET_FPS frames per second)."""
         video = Path(video)
         # VIDEO-mode MediaPipe needs increasing timestamps: a fresh landmarker per clip.
         mp_detect = make_mediapipe(self.mediapipe_model)
@@ -166,6 +192,8 @@ class Runner:
             raise ValueError(f"Không mở được video {video.name} (định dạng / codec không hỗ trợ?)")
         # Size of the decoded (rotation-corrected) frames: the container's width/height can be pre-rotation.
         W, H = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        if stride <= 0:
+            stride = auto_stride(fps)
         todo = -(-n_total // stride)
         if max_frames:
             todo = min(todo, max_frames)
@@ -275,14 +303,15 @@ def main() -> None:
     ap.add_argument("--device", default=None)
     ap.add_argument("--mode", default="full", choices=["body", "full"], help="full (default): + hand/wrist refinement, ~3.8 s/frame on an M1 Pro; body: body decoder only, ~1 s/frame")
     ap.add_argument("--max-frames", type=int, default=0)
-    ap.add_argument("--stride", type=int, default=1, help="process every K-th frame")
+    ap.add_argument("--stride", type=int, default=1, help="process every K-th frame (0 = auto, ~15 per second)")
+    ap.add_argument("--bf16", action="store_true", help="keep the checkpoint's bfloat16 backbone (slower on Apple GPUs)")
     ap.add_argument("--mediapipe-only", action="store_true", help="skip SAM 3D Body (baseline while its weights are unavailable)")
     args = ap.parse_args()
 
     video = Path(args.video)
     out = Path(args.out) if args.out else SERVER / "out" / f"{video.stem}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    runner = Runner(Path(args.checkpoint_dir), Path(args.mediapipe_model), args.device, load_sam=not args.mediapipe_only)
+    runner = Runner(Path(args.checkpoint_dir), Path(args.mediapipe_model), args.device, load_sam=not args.mediapipe_only, fp16=not args.bf16)
     result = runner.analyze(video, mode=args.mode, stride=args.stride, max_frames=args.max_frames, log=lambda m: print(m, flush=True))
     out.write_text(json.dumps(result))
     print(json.dumps(result["timing"]), flush=True)

@@ -201,7 +201,7 @@ def create_app(service: Service, origins: list[str]) -> FastAPI:
         if size == 0:
             dest.unlink(missing_ok=True)
             raise HTTPException(400, "File rỗng.")
-        key = f"{h.hexdigest()[:24]}-{service.mode}-s{service.stride}"
+        key = f"{h.hexdigest()[:24]}-{service.mode}-s{service.stride or 'auto'}-fp16"
         job = service.submit(video.filename or dest.name, dest, key)
         return job.view(service.position(job))
 
@@ -237,7 +237,7 @@ def main() -> None:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=int(os.environ.get("POSE3D_PORT", 8780)))
     ap.add_argument("--mode", default=os.environ.get("POSE3D_MODE", "body"), choices=["body", "full"], help="body (default, ~1 s/frame on an M1 Pro) or full (+ hand refinement, ~3.8 s/frame)")
-    ap.add_argument("--stride", type=int, default=int(os.environ.get("POSE3D_STRIDE", 1)))
+    ap.add_argument("--stride", type=int, default=int(os.environ.get("POSE3D_STRIDE", 0)), help="model every K-th frame; 0 (default) = auto, ~15 per second — the app interpolates the rest")
     ap.add_argument("--device", default=None)
     ap.add_argument("--origin", action="append", default=[], help="extra allowed web origin (localhost is always allowed)")
     args = ap.parse_args()
