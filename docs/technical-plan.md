@@ -303,6 +303,7 @@ Không dùng VLM hay video-LLM để **phát hiện** lỗi. Trên lỗi squat c
 
 - Chia tập theo **người**, không theo rep, để tránh rò rỉ.
 - Một script `eval/` chạy mọi chế độ (`local-accurate` với từng model, `server-accurate`) trên cùng tập, rồi xuất bảng: F1/precision/recall theo lỗi × góc máy, κ máy–người vs κ người–người, coverage, MAE góc nếu có tham chiếu.
+- **Đã có (khung):** xem `eval/README.md`. App xuất file `formmaxx-eval-v1`, gồm mọi bộ tư thế đã có (MediaPipe, SAM 3D Body), cài đặt, và danh sách rep để gán nhãn `fault | ok | unclear` (nhãn luôn để trống, không chép kết luận của app). `npm run eval` chạy đúng pipeline của app (`src/analysis/pipeline.ts`) rồi ghi `eval/out/report.md`.
 - **Regression test:** lưu `PoseSequence` của các video đánh giá làm fixtures (JSON). Vitest chạy analyzer trên các fixtures này và so số rep và verdict với giá trị đã chốt. Mỗi lần đổi ngưỡng trong `config.ts` đều phải chạy lại bước này.
 - Giữ nguyên test tổng hợp hiện có (`src/test/synth.ts`) cho các trường hợp biên.
 
@@ -334,7 +335,7 @@ Không dùng VLM hay video-LLM để **phát hiện** lỗi. Trên lỗi squat c
 | **P0a** Sửa định nghĩa | §3: độ sâu, thân–xương chày, nhãn valgus, khóa gối squat, `mode` pull-up, gợi ý góc máy; kiểu `FaultVerdict` + `uncertain` | `src/exercises/*`, `config.ts`, `types.ts`, `index.ts` | Unit test cho từng lỗi mới/sửa, gồm cả trường hợp `uncertain` và `not_applicable` |
 | **P0b** Thời gian & khung | §4.3: timestamp theo `currentTime`, reset khi tua, FPS thật | `hooks/usePoseLoop.ts`, `PlaybackControls.tsx` | Thời lượng rep giống nhau ở 0.25×/1× |
 | **P0c** `local-accurate` | ✅ Phân tích mọi khung (seek từng khung) → `analyzeClip` → xem lại đồng bộ. Còn lại: làm mượt hai chiều (nếu bộ đánh giá cho thấy có lợi), công cụ đánh dấu xà | `src/pose/`, `src/hooks/`, UI | Không bỏ sót khung; số rep khớp bộ đánh giá |
-| **P0d** Bộ đánh giá | §8: quay, rubric, gán nhãn ≥ 3 người, script `eval/`, fixtures | `eval/`, `fixtures/` | Có bảng baseline cho MediaPipe (lite/full/heavy, mọi khung) |
+| **P0d** Bộ đánh giá | §8: quay, rubric, gán nhãn ≥ 3 người, script `eval/`, fixtures. ✅ Khung: định dạng `formmaxx-eval-v1`, nút xuất trong app, `npm run eval` (đếm rep, precision/recall/phủ theo lỗi và theo engine, ngưỡng gợi ý theo dữ liệu). Còn lại: quay + gán nhãn, κ giữa người chấm, chia theo góc máy | `eval/`, `src/eval/`, `src/analysis/` | Có bảng baseline cho MediaPipe (lite/full/heavy, mọi khung) |
 | **P1** Server SAM 3D Body | §5: API, worker, bước 1–5, 8–9; `ServerPoseProvider` trong trình duyệt; UI so sánh song song | `server/`, `src/pose/` | Bảng đánh giá so với baseline P0d; rà giấy phép xong |
 | **P2** Fit sinh cơ học | §6: OpenSim/SKEL, gravity, điểm bề mặt cho độ sâu IPF, `angles` | `server/` | Cải thiện F1 lỗi thô và/hoặc MAE góc so với P1 (nếu có buổi đo tham chiếu) |
 | **P3** Học máy | §7.2: baseline GBM → ST-GCN/TCN, rep tham chiếu, hiệu chuẩn | `ml/`, server | F1 lỗi tinh tăng trên tập test theo người; có đường coverage–accuracy |

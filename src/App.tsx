@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { analyzeTracked, trackBrowserRun, trackClip } from "./analysis/pipeline";
 import { drawPose } from "./components/drawPose";
 import { PlaybackControls } from "./components/PlaybackControls";
 import { Upgrade3D } from "./components/Upgrade3D";
@@ -8,8 +9,7 @@ import { SessionHistory } from "./components/SessionHistory";
 import { Button, Card, Segmented } from "./components/ui";
 import { VideoStage } from "./components/VideoStage";
 import { DEFAULT_OPTIONS, EXERCISES, type BarPosition, type ExerciseId, type PullupMode } from "./exercises";
-import { analyzeClip } from "./exercises/analyzeClip";
-import type { AnalysisResult } from "./exercises/types";
+import type { AnalysisResult, ClipContext } from "./exercises/types";
 import { useClipAnalysis, usePlayhead, type ClipState } from "./hooks/useClipAnalysis";
 import { usePoseEngine } from "./hooks/usePoseEngine";
 import { useServer3D } from "./hooks/useServer3D";
@@ -17,9 +17,9 @@ import { useSessionHistory } from "./hooks/useSessionHistory";
 import { useVideoSource } from "./hooks/useVideoSource";
 import type { PoseClip } from "./pose/extractSequence";
 import { mismatchWarnings, parsePoseFile, type ImportedClip } from "./pose/importClip";
-import { alignToSubject } from "./pose/alignImported";
-import { otherPeopleRanges, selectSubject, type SubjectPick, type TrackedClip } from "./pose/selectSubject";
+import { otherPeopleRanges, type SubjectPick, type TrackedClip } from "./pose/selectSubject";
 import { diffRuns } from "./pose/server3d";
+import { buildFixture, serializeFixture } from "./eval/fixture";
 import {
   clipBytes,
   findSameFile,
@@ -123,26 +123,14 @@ export default function App() {
   //    The user can click on a person to override the automatic choice.
   //    Imported poses (one person per frame) are matched against the athlete the browser run tracked.
   //    `pick` is in frames of the browser run when there is one (imported clips can have another frame rate).
-  const browserTracked = useMemo(() => (browserClip ? selectSubject(browserClip.candidates, { pick }) : null), [browserClip, pick]);
-  const trackedOf = useCallback(
-    (c: PoseClip) =>
-      c === browserClip && browserTracked
-        ? browserTracked
-        : browserClip && browserTracked && c === imported
-          ? alignToSubject(c, browserClip, browserTracked)
-          : selectSubject(c.candidates, { pick }),
-    [browserClip, browserTracked, imported, pick],
-  );
+  const browserRun = useMemo(() => (browserClip ? trackBrowserRun(browserClip, pick) : null), [browserClip, pick]);
+  const trackedOf = useCallback((c: PoseClip) => trackClip(c, pick, browserRun), [browserRun, pick]);
   const tracked = useMemo(() => (clip ? trackedOf(clip) : null), [clip, trackedOf]);
 
   // 3) Exercise analysis over the athlete's frames — cheap, re-runs when exercise/options change.
   const analyze = useCallback(
-    (c: PoseClip, t: TrackedClip) =>
-      analyzeClip(exercise.create({ barPosition, pullupMode }), t.subject, {
-        flags: t.occluded,
-        timeOf: (i) => (i + 0.5) * c.frameDurationMs, // frame centres, same clock as the poses
-      }),
-    [exercise, barPosition, pullupMode],
+    (c: PoseClip, t: TrackedClip) => analyzeTracked(exerciseId, { barPosition, pullupMode }, c, t),
+    [exerciseId, barPosition, pullupMode],
   );
   const analysis = useMemo(() => (clip && tracked ? analyze(clip, tracked) : null), [clip, tracked, analyze]);
 
@@ -283,6 +271,33 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, exerciseId, barPosition, pullupMode, useImported, pick, analysis]);
 
+  /** A file for the evaluation set (eval/README.md): these poses and settings, with the reps found here to label. */
+  const exportForLabeling = () => {
+    const v = source.videoRef.current;
+    if (!analysis || !clip) return;
+    const name = source.fileName ?? "video";
+    const fx = buildFixture({
+      video: {
+        name,
+        durationMs: Math.round(v && Number.isFinite(v.duration) ? v.duration * 1000 : clip.durationMs),
+        width: v?.videoWidth || clip.width,
+        height: v?.videoHeight || clip.height,
+      },
+      exercise: exerciseId,
+      options: { barPosition, pullupMode },
+      pick,
+      browser: browserClip,
+      imported,
+      reps: analysis.history,
+    });
+    const url = URL.createObjectURL(new Blob([serializeFixture(fx)], { type: "application/json" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${name.replace(/\.[^.]+$/, "")}.${exerciseId}.eval.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  };
+
   const closeVideo = () => {
     source.stop();
     session.current = null;
@@ -399,6 +414,11 @@ export default function App() {
             {source.hasFile && (
               <Button variant="ghost" onClick={() => poseFileInput.current?.click()} title="File .app.json tạo bằng server/pose3d/export_app.py">
                 ⇪ Nạp kết quả 3D
+              </Button>
+            )}
+            {analysis && (
+              <Button variant="ghost" onClick={exportForLabeling} title="Tư thế + cài đặt của video này, để gắn nhãn cho bộ đánh giá (eval/README.md)">
+                ⇩ Xuất để gắn nhãn
               </Button>
             )}
             <input
@@ -524,12 +544,21 @@ export default function App() {
               detected: tracked ? pct(tracked.subject.filter(Boolean).length, tracked.subject.length) : "—",
               occluded: tracked ? pct(tracked.occluded.filter(Boolean).length, tracked.occluded.length) : "—",
               people: tracked ? String(tracked.people) : "—",
+              view: analysis && Number.isFinite(analysis.context.yaw) ? `${analysis.context.view} (${Math.round(analysis.context.yaw)}°)` : "—",
+              roll: analysis ? rollText(analysis.context) : "—",
             }}
           />
         </aside>
       </main>
     </div>
   );
+}
+
+/** Camera roll undone for this clip, or what was measured when it was too small (or too unsure) to undo. */
+function rollText(ctx: ClipContext): string {
+  if (ctx.rollDeg) return `${ctx.rollDeg.toFixed(1)}° (đã chỉnh, ${ctx.rollFrames} khung)`;
+  if (Number.isNaN(ctx.measuredRollDeg)) return "— (ít khung đứng thẳng)";
+  return `0 (đo ${ctx.measuredRollDeg.toFixed(1)}°)`;
 }
 
 const pct = (part: number, total: number) => `${total ? Math.round((part / total) * 100) : 0}%`;

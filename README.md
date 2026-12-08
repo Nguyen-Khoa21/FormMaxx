@@ -11,7 +11,9 @@ Features:
 - Per-rep verdicts for every fault: pass / fail / uncertain (near threshold, joints hidden) / not applicable (wrong camera view or mode)
 - Review controls: play/pause, step one real frame, 0.25×/0.5×/1× speed, loop; click a rep in the history to jump to it
 - Other people in the frame (someone walking past, a spotter) are ignored: the app follows the athlete over the whole clip, draws everyone else in grey, and frames where the athlete is hidden are skipped. A rep that was largely hidden gets "uncertain" instead of "fail". If it picks the wrong person, click on the athlete in the video
-- Debug panel with raw values for threshold tuning
+- Each clip is judged from one calibration made over all of its frames: one camera view for the whole set (median body yaw), the side facing the camera, the camera roll (a phone standing a few degrees crooked is levelled before measuring) and the real frame rate
+- Debug panel with raw values for threshold tuning (and the clip's view / camera roll)
+- Evaluation on labeled videos: export a clip from the app, label each rep, and `npm run eval` reports rep-count errors and per-fault precision / recall / coverage for every pose engine (see [`eval/README.md`](eval/README.md))
 
 ## Running it
 
@@ -21,6 +23,7 @@ Requires Node 20+.
 npm install
 npm run dev        # http://localhost:5173
 npm run test       # unit tests for geometry + analyzers
+npm run eval       # score the labeled clips in eval/fixtures (eval/README.md)
 npm run build      # typecheck + production build
 ```
 
@@ -53,7 +56,9 @@ The pose engine sits behind the `PoseEngine` interface (`src/pose/PoseEngine.ts`
 src/
   pose/        PoseEngine interface, MediaPipe implementation, landmark indices
   geometry/    joint angles
-  exercises/   pure-TS analyzers (squat, pullup), config.ts = all thresholds
+  exercises/   pure-TS analyzers (squat, pullup), config.ts = all thresholds, calibrate.ts = per-clip view/roll/frame rate
+  analysis/    poses -> athlete -> verdicts, shared by the app and the evaluation
+  eval/        labeled-clip format, scoring and report (runner and fixtures in /eval)
   hooks/       video file source, whole-clip analysis (seek every frame -> detect), playhead sync
   components/  VideoStage, panels, skeleton drawing
   test/        synthetic landmark generator for tests
@@ -65,6 +70,7 @@ src/
 
 All thresholds live in [`src/exercises/config.ts`](src/exercises/config.ts) (depth, torso vs shin, knee-caving FPPA, lockout, swing/kip, … each with an uncertainty band).
 Open the **Debug** panel in the app to see the raw values while tuning, then run `npm run test` to make sure the logic is still correct.
+The uncertainty bands are still guesses, smaller than the measurement error reported for single-camera pose models. Change thresholds against labeled clips (`npm run eval` suggests a data-driven threshold per fault next to the current one), not against a single video.
 
 ## Camera tips
 

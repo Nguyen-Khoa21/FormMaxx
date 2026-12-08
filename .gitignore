@@ -9,3 +9,8 @@ coverage
 # local test clips
 samples/*.mp4
 samples/*.mov
+
+# evaluation output
+eval/out
+# labeled clips are body data of real people: add them on purpose (git add -f)
+eval/fixtures/*.json
