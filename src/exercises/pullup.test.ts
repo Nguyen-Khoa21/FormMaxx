@@ -90,6 +90,22 @@ describe("PullupAnalyzer", () => {
     expect(faultsOf(result)).toContain(PULLUP_FAULTS.chinNotOver.id);
   });
 
+  it("a chin level with the bar (within the measurement error) counts the rep, chin uncertain", () => {
+    // Elbow 60° puts the chin 0.002 below the knuckle line in this synthetic pose.
+    const { result } = run([...hang(), ...path([175, 60, 175]), ...hang()]);
+    expect(result.reps).toBe(1);
+    expect(result.partialReps).toBe(0);
+    expect(status(result, PULLUP_FAULTS.chinNotOver.id)).toBe("uncertain");
+  });
+
+  it("a chin clearly below the bar is a partial rep with the chin fault", () => {
+    // Elbow 72° leaves the chin ~0.025 below the bar: beyond the 0.015 band.
+    const { result } = run([...hang(), ...path([175, 72, 175]), ...hang()]);
+    expect(result.reps).toBe(0);
+    expect(result.partialReps).toBe(1);
+    expect(status(result, PULLUP_FAULTS.chinNotOver.id)).toBe("fail");
+  });
+
   it("chin judged against a bar guessed from the wrists has softened confidence", () => {
     const { result } = run(path([175, 90, 175]));
     const v = result.history[0].verdicts.find((x) => x.fault.id === PULLUP_FAULTS.chinNotOver.id)!;
@@ -229,6 +245,35 @@ describe("PullupAnalyzer", () => {
     const [second, first] = res.history;
     expect(first.verdicts.find((v) => v.fault.id === PULLUP_FAULTS.noLockout.id)?.status).not.toBe("pass");
     expect(second.verdicts.find((v) => v.fault.id === PULLUP_FAULTS.noLockout.id)?.status).toBe("pass");
+  });
+
+  it("letting go before the arms straighten does not count a rep as the hands drop past the chin", () => {
+    // Seen on a real clip: a 0.3 s phantom rep at the dismount, because the wrists (the bar
+    // estimate) passed below the chin while the arms bent coming down.
+    const onBar = [...hang(10), ...path([175, 45, 140])].map((elbow, i) => pullupFrame({ elbow }, i * 33));
+    const letGo = path([120, 60], 15).map((elbow, i) => standing(elbow, (onBar.length + i) * 33));
+    const res = analyzeClip(new PullupAnalyzer(), [...onBar, ...letGo]);
+    expect(res.reps).toBe(1);
+    expect(res.partialReps).toBe(0);
+  });
+
+  it("elbow angles jumping while the head stays put start no rep (pose-model jitter)", () => {
+    // SAM 3D Body seen from behind: the elbows read 30–40° bent and back while the body hangs still.
+    const jitter = (elbow: number, t: number) => {
+      const f = pullupFrame({ elbow: 175 }, t);
+      const d = 0.28 * Math.tan(((180 - elbow) * Math.PI) / 360); // elbow pushed out sideways by d
+      const scale = (f.image[11].x - f.image[12].x) / (f.world[11].x - f.world[12].x);
+      for (const [e, dir] of [[13, 1], [14, -1]] as const) {
+        f.world[e] = { ...f.world[e], x: f.world[e].x + dir * d };
+        f.image[e] = { ...f.image[e], x: f.image[e].x + dir * d * scale };
+      }
+      return f;
+    };
+    const elbows = [...hang(15), ...path([175, 135, 175, 130, 172, 138, 175]), ...hang(30)];
+    const res = analyzeClip(new PullupAnalyzer(), elbows.map((e, i) => jitter(e, i * 33)));
+    expect(res.reps).toBe(0);
+    expect(res.partialReps).toBe(0);
+    expect(res.history).toHaveLength(0);
   });
 
   it("a little wobble in a straight-arm hang does not start a rep", () => {

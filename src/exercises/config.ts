@@ -170,6 +170,19 @@ export const PULLUP_CONFIG = {
    */
   pullStartAngle: 140,
   pullStartDrop: 15,
+  /**
+   * A pull also needs the head to rise this much (torso lengths) from its lowest
+   * point since the last hang: elbow angles alone are noisy — SAM 3D Body seen
+   * from behind swings the elbow 30° while the head stays put, which counted
+   * phantom partial reps. A real rep moves the head ~0.8 torso lengths.
+   */
+  pullStartRise: 0.3,
+  /**
+   * Hands more than this (torso lengths) below where they hung have left the bar:
+   * the chin is not "over the bar" then (letting go put the wrists under the chin
+   * and counted a 0.3 s rep at the end of a set).
+   */
+  handsOffBarDrop: 0.35,
   /** Elbow angle change used to detect direction reversal. */
   reboundDeg: 10,
   /**
@@ -180,6 +193,10 @@ export const PULLUP_CONFIG = {
 
   /** Chin height above the bar line (fraction of image height) needed at the top. */
   chinOverBarMargin: 0.0,
+  /**
+   * Measurement error of chin vs bar. Within it the chin verdict is "uncertain", and the rep
+   * still counts: only a chin clearly below the bar (margin − band) makes it a partial rep.
+   */
   chinBand: 0.015,
   /** The bar is guessed from the hands (not marked): shrink confidence towards 0.5 by this factor. */
   barFromWristsConfidence: 0.8,

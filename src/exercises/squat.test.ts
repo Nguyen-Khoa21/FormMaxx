@@ -143,6 +143,20 @@ describe("SquatAnalyzer", () => {
     expect([...viewsAt(75)]).toEqual(["side"]);
   });
 
+  it("exactly side-on stays side even when shoulders and hips tilt to opposite sides of 90°", () => {
+    // Found on EC3D: half the side-on squats were read as front — a shoulder
+    // line at 89° and a hip line at 91° cancelled out.
+    const frame = squatFrame({ knee: 175, yaw: 90 }, 0);
+    const tilt = (l: number, r: number, dx: number) => {
+      frame.world[l] = { ...frame.world[l], x: frame.world[l].x + dx };
+      frame.world[r] = { ...frame.world[r], x: frame.world[r].x - dx };
+    };
+    tilt(11, 12, 0.01); // shoulders
+    tilt(23, 24, -0.01); // hips
+    const a = new SquatAnalyzer();
+    expect(a.update(frame).view).toBe("side");
+  });
+
   it("oblique (diagonal) view: left/right and knee-caving checks are not judged, depth still is", () => {
     const { result } = run(path([175, 40, 175]), (knee) => ({ yaw: 45, valgus: knee < 130 ? 0.1 : 0 }));
     expect(result.view).toBe("oblique");

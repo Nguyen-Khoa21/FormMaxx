@@ -152,6 +152,11 @@ class RepStats {
   elbowDiff: SustainedMax;
   frames = 0;
   mouthFrames = 0;
+  /** Head height above the hands (torso lengths) when the pull started, and the highest since. */
+  headFrom = NaN;
+  headMax = -Infinity;
+  /** The athlete was hidden for part of this rep. */
+  sawHidden = false;
 
   constructor(
     readonly start: number,
@@ -196,6 +201,10 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
   private lastElbow = NaN;
   /** Consecutive frames with the hands down by the body (athlete let go of the bar). */
   private offBarFrames = 0;
+  /** Image y of the hands while hanging: where the bar is (the camera stays put). */
+  private barRef: number | null = null;
+  /** Lowest head height (chin above the hands, in torso lengths) since the last pull started, and when. */
+  private headLow = { h: Infinity, t: 0 };
   /** Straightest elbow seen while hanging anywhere in the set — what this camera + pose model can show as "straight". */
   private bestHang: SustainedMax;
   private flash: { faults: ActiveFault[]; until: number } | null = null;
@@ -298,6 +307,8 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     this.lastView = "front";
     this.lastElbow = NaN;
     this.offBarFrames = 0;
+    this.barRef = null;
+    this.headLow = { h: Infinity, t: 0 };
     this.ctx = null;
     this.minFrames = this.common.faultMinFrames;
     this.bestHang = new SustainedMax(this.minFrames);
@@ -328,7 +339,9 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
 
   update(input: PoseFrame | null, info: { hidden?: boolean } = {}): AnalysisResult {
     if (!input) {
-      if (info.hidden) this.turn.hide(this.phase === "PULL" || this.phase === "TOP" || this.phase === "LOWER");
+      const inRep = this.phase === "PULL" || this.phase === "TOP" || this.phase === "LOWER";
+      if (info.hidden) this.turn.hide(inRep);
+      if (inRep) this.rep.sawHidden = true;
       this.tracker.clearLive();
       return this.snapshot({ tracking: false, trackingMessage: "Không phát hiện người trong khung hình" });
     }
@@ -377,8 +390,21 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     const hipYs = sides.map((s) => SIDE[s].hip).filter((i) => isVisible(im[i], minVis));
     const offBar = hipYs.length > 0 && barY > shoulderY + 0.5 * (hipYs.reduce((sum, i) => sum + im[i].y, 0) / hipYs.length - shoulderY);
     this.offBarFrames = offBar ? this.offBarFrames + 1 : 0;
-    const chinAboveBar = barY - chin.y;
+    const torsoLenY = hipYs.length ? Math.abs(hipYs.reduce((sum, i) => sum + im[i].y, 0) / hipYs.length - shoulderY) : NaN;
+    // Hands still where they hung (the bar). Updated slowly while on it, so a handheld camera may drift.
+    const handsOnBar = this.barRef === null || !(torsoLenY > 1e-6) || barY - this.barRef < this.cfg.handsOffBarDrop * torsoLenY;
+    if (hanging && handsOnBar) this.barRef = this.barRef === null ? barY : this.barRef + 0.1 * (barY - this.barRef);
+    const chinAboveBar = handsOnBar ? barY - chin.y : NaN;
     const chinOver = chinAboveBar > this.cfg.chinOverBarMargin;
+    // Counting: the top is reached unless the chin stayed CLEARLY below the bar. A rep within the
+    // measurement error of the bar counts, and its chin verdict says "uncertain" instead.
+    const chinBand = this.cfg.chinBand * (chin.source === "mouth" ? 1 : this.cfg.roughChinBand);
+    const chinReached = chinAboveBar > this.cfg.chinOverBarMargin - chinBand;
+    // Head height in torso lengths: a pull must lift it, not just bend the elbows.
+    // Measured from the bar where it hung, not the hands: letting go drops the hands, not the head.
+    const headH = torsoLenY > 1e-6 ? ((this.barRef ?? barY) - chin.y) / torsoLenY : NaN;
+    if ((this.phase === "SETUP" || this.phase === "HANG" || this.phase === "LOWER") && headH < this.headLow.h) this.headLow = { h: headH, t };
+    const headRose = !Number.isFinite(headH) || !Number.isFinite(this.headLow.h) || headH - this.headLow.h >= this.cfg.pullStartRise;
     const wristVis = (im[LM.LEFT_WRIST].visibility + im[LM.RIGHT_WRIST].visibility) / 2;
 
     const hipAngleOf = (s: Side) =>
@@ -393,9 +419,13 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     let lockoutResolved: FaultVerdict | null = null;
     this.turn.see(t);
     // Seen first right after the athlete was hidden: the pull started while hidden.
-    const startAt = this.turn.resumedFrom ?? t;
+    // The pull began when the head was lowest (the head-rise check fires a little later).
+    const startAt = this.turn.resumedFrom ?? (Number.isFinite(this.headLow.h) ? Math.min(t, this.headLow.t) : t);
     const startRep = () => {
+      const headFrom = Number.isFinite(this.headLow.h) ? this.headLow.h : headH;
+      this.headLow = { h: Infinity, t: 0 };
       this.rep = this.newRep(startAt);
+      this.rep.headFrom = headFrom;
       this.turn.newRep();
       this.phase = "PULL";
     };
@@ -429,7 +459,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
         }
         break;
       case "PULL":
-        if (chinOver) {
+        if (chinReached) {
           this.rep.reachedTop = true;
           this.phase = "TOP";
         } else if (elbow > this.rep.minElbow + this.cfg.reboundDeg) {
@@ -439,7 +469,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
         }
         break;
       case "TOP":
-        if (!chinOver) {
+        if (!chinReached) {
           this.phase = "LOWER";
           this.rep.maxElbowInLower = elbow;
           this.rep.maxElbowAt = t;
@@ -450,7 +480,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
         this.rep.maxElbowInLower = Math.max(this.rep.maxElbowInLower, elbow);
         if (elbow >= this.cfg.hangAngle) {
           finished = this.finishRep(t, view, null);
-          this.pending = {
+          if (finished) this.pending = {
             repIndex: finished.index,
             since: t,
             elbow: new SustainedMax(this.minFrames),
@@ -459,7 +489,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
           };
           this.phase = "HANG";
           this.hangMaxElbow = elbow;
-        } else if (elbow < this.rep.maxElbowInLower - this.cfg.reboundDeg) {
+        } else if (headRose && elbow < this.rep.maxElbowInLower - this.cfg.reboundDeg) {
           // Started the next pull without straightening the arms.
           const lockout = judge(
             PULLUP_FAULTS.noLockout,
@@ -485,8 +515,10 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
         r.hipXMax = Math.max(r.hipXMax, hipMidI.x * aspect);
       }
       r.chinAboveBar.push(chinAboveBar);
+      if (headH > r.headMax) r.headMax = headH;
       r.negHipAngle.push(-hipAngle);
-      r.elbowDiff.push(leftOk && rightOk && elbow < 150 ? Math.abs(elbowL - elbowR) : NaN);
+      // Uneven pulling shows on the way up; the lowering adds only noise (SAM 3D Body from behind reads the elbows 20-30° apart on a slow, even descent).
+      r.elbowDiff.push(leftOk && rightOk && elbow < 150 && this.phase !== "LOWER" ? Math.abs(elbowL - elbowR) : NaN);
       r.frames++;
       if (chin.source === "mouth") r.mouthFrames++;
     }
@@ -543,6 +575,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
         minElbow: round(r.minElbow),
         hanging,
         chinOver,
+        chinReached,
         chinSource: chin.source,
         barSource,
         "chinY - barY": round(chin.y - barY, 3),
@@ -585,8 +618,12 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
   }
 
   /** `lockout`: known now (arms never straightened), or null = judged later from the dead hang. */
-  private finishRep(t: number, view: CameraView, lockout: FaultVerdict | null): RepRecord {
+  /** Record the rep; null = it was no rep at all (see below). */
+  private finishRep(t: number, view: CameraView, lockout: FaultVerdict | null): RepRecord | null {
     const r = this.rep;
+    // The elbows bent but the head never rose (pose noise, a shrug, a wobble in the hang),
+    // and nothing was hidden: not a partial rep — there was no pull.
+    if (!r.reachedTop && !r.sawHidden && r.headMax - r.headFrom < this.cfg.pullStartRise && !this.topHidden()) return null;
     const hipSwing = r.hipSwing;
     const verdicts = [...this.repVerdicts(view, hipSwing), ...(lockout ? [lockout] : [])];
     const hiddenTop = this.topHidden();
