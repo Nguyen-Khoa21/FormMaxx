@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { path, pullupFrame, type PullupPose } from "../test/synth";
+import { barBackground, path, pullupFrame, type PullupPose } from "../test/synth";
 import type { PullupConfig } from "./config";
 import { analyzeClip } from "./analyzeClip";
 import { PULLUP_FAULTS, PullupAnalyzer } from "./pullup";
@@ -104,6 +104,38 @@ describe("PullupAnalyzer", () => {
     expect(result.reps).toBe(0);
     expect(result.partialReps).toBe(1);
     expect(status(result, PULLUP_FAULTS.chinNotOver.id)).toBe("fail");
+  });
+
+  describe("bar found in the picture", () => {
+    // Elbow 60° puts the chin at image y ≈ 0.182, level with the knuckles (0.180) the bar is guessed from.
+    const rep = () => [...hang(), ...path([175, 60, 175]), ...hang()].map((elbow, i) => pullupFrame({ elbow }, i * 33));
+
+    it("judges the chin against the bar seen, not the hands", () => {
+      const res = analyzeClip(new PullupAnalyzer(), rep(), undefined, { background: barBackground(0.21) });
+      expect(res.context.bar).not.toBeNull();
+      expect(res.context.bar!.a.y).toBeCloseTo(0.21, 2);
+      expect(res.perFrame[0].debug.barSource).toBe("image");
+      expect(res.reps).toBe(1);
+      const v = res.history[0].verdicts.find((x) => x.fault.id === PULLUP_FAULTS.chinNotOver.id)!;
+      expect(v.status).toBe("pass"); // clearly above the bar seen, where the hands alone said "level"
+      expect(v.measured).toBeGreaterThan(0.015);
+    });
+
+    it("a bar seen higher than the hands suggest makes the same pull a partial rep", () => {
+      const res = analyzeClip(new PullupAnalyzer(), rep(), undefined, { background: barBackground(0.16) });
+      expect(res.reps).toBe(0);
+      expect(res.partialReps).toBe(1);
+      expect(res.history[0].verdicts.find((x) => x.fault.id === PULLUP_FAULTS.chinNotOver.id)?.status).toBe("fail");
+    });
+
+    it("no bar in the picture: falls back to the hands", () => {
+      const blank = barBackground(0.2);
+      blank.data.fill(170);
+      const res = analyzeClip(new PullupAnalyzer(), rep(), undefined, { background: blank });
+      expect(res.context.bar).toBeNull();
+      expect(res.perFrame[0].debug.barSource).not.toBe("image");
+      expect(res.reps).toBe(1);
+    });
   });
 
   it("chin judged against a bar guessed from the wrists has softened confidence", () => {

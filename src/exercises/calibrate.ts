@@ -104,18 +104,23 @@ export function levelFrame(f: PoseFrame, rollDeg: number): PoseFrame {
   const a = (-rollDeg * Math.PI) / 180;
   const c = Math.cos(a);
   const s = Math.sin(a);
-  const k = f.aspect;
-  const cx = 0.5 * k;
-  const cy = 0.5;
   return {
     ...f,
-    image: f.image.map((l) => {
-      const X = l.x * k - cx;
-      const Y = l.y - cy;
-      return { ...l, x: (cx + X * c - Y * s) / k, y: cy + X * s + Y * c };
-    }),
+    image: f.image.map((l) => ({ ...l, ...levelPoint(l, rollDeg, f.aspect) })),
     world: f.world.map((l) => ({ ...l, x: l.x * c - l.y * s, y: l.x * s + l.y * c })),
   };
+}
+
+/** levelFrame for one normalized image point (e.g. the bar found in the picture). */
+export function levelPoint(p: P2, rollDeg: number, aspect: number): P2 {
+  if (!rollDeg) return { x: p.x, y: p.y };
+  const a = (-rollDeg * Math.PI) / 180;
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  const cx = 0.5 * aspect;
+  const X = p.x * aspect - cx;
+  const Y = p.y - 0.5;
+  return { x: (cx + X * c - Y * s) / aspect, y: 0.5 + X * s + Y * c };
 }
 
 /** Number of consecutive frames that span `ms` at this frame spacing (at least 2). */
@@ -141,5 +146,6 @@ export function baseContext(
     measuredRollDeg: roll.measuredDeg,
     rollFrames: roll.frames,
     frameMs: frameSpacingMs(frames),
+    bar: null,
   };
 }

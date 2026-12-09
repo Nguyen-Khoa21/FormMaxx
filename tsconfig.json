@@ -15,5 +15,5 @@
     "types": ["vite/client"]
   },
   "include": ["src", "vite.config.ts"],
-  "exclude": ["src/eval/**/*.eval.ts", "src/eval/vitest.config.ts"]
+  "exclude": ["src/eval/**/*.eval.ts", "src/eval/vitest.config.ts", "src/eval/video.ts"]
 }

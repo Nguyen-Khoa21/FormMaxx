@@ -3,7 +3,7 @@ import { analyzeTracked, trackBrowserRun, trackClip } from "../analysis/pipeline
 import { SQUAT_FAULTS } from "../exercises/squat";
 import type { FaultVerdict, RepRecord, VerdictStatus } from "../exercises/types";
 import type { PoseClip } from "../pose/extractSequence";
-import { path, squatFrame } from "../test/synth";
+import { barBackground, path, squatFrame } from "../test/synth";
 import { faultRates, matchReps, scoreReps, suggestCut, suggestCuts, type FaultSample } from "./evaluate";
 import { buildFixture, EVAL_FORMAT, parseFixture, serializeFixture, unpackClip, type EvalFixture, type LabeledRep } from "./fixture";
 import { evaluateFiles, formatReport } from "./report";
@@ -192,6 +192,22 @@ describe("fixtures", () => {
     const again = analyzeTracked("squat", opts, stored, trackClip(stored, null, null));
     const brief = (reps: RepRecord[]) => reps.map((r) => [r.counted, r.startMs, r.verdicts.map((v) => v.status)]);
     expect(brief(again.history)).toEqual(brief(direct.history));
+  });
+
+  it("keeps the still background, so the eval finds the bar as the app did", () => {
+    const browser = { ...clipOf("MediaPipe"), background: barBackground(0.3, 64) };
+    const fx = buildFixture({
+      video: { name: "set.mp4", durationMs: browser.durationMs, width: 64, height: 64 },
+      exercise: "pullup",
+      options: { barPosition: "none", pullupMode: "strict" },
+      pick: null,
+      browser,
+      imported: null,
+      reps: [],
+      now: new Date(0),
+    });
+    const stored = unpackClip(parseFixture(serializeFixture(fx), "set.json").poses.browser!);
+    expect(stored.background).toEqual(browser.background);
   });
 
   it("rejects files with mistakes, saying where", () => {

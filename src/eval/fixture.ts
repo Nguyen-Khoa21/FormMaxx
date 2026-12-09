@@ -6,6 +6,7 @@ import type { PoseClip } from "../pose/extractSequence";
 import { LANDMARK_COUNT } from "../pose/landmarks";
 import type { SubjectPick } from "../pose/selectSubject";
 import type { Landmark, PoseFrame } from "../pose/types";
+import type { GrayImage } from "../scene/bar";
 
 /**
  * A labeled clip for measuring accuracy (eval/README.md): the poses the app
@@ -54,6 +55,8 @@ export interface PackedClip {
   height: number;
   /** Per video frame, every person found: [timestamp, aspect, image 33×[x,y,z,vis], world 33×[x,y,z,vis]]. */
   frames: Array<Array<[number, number, number[], number[]]>>;
+  /** Still background (scene/bar.ts), grey pixels in base64: lets the eval find the bar as the app did. */
+  background?: { width: number; height: number; base64: string };
 }
 
 export interface EvalFixture {
@@ -108,7 +111,28 @@ export function packClip(clip: PoseClip & { video?: string }): PackedClip {
     frames: clip.candidates.map((people) =>
       people.map((p): [number, number, number[], number[]] => [round(p.timestamp, 1e3), round(p.aspect, 1e6), packPoints(p.image), packPoints(p.world)]),
     ),
+    ...(clip.background ? { background: { width: clip.background.width, height: clip.background.height, base64: toBase64(clip.background.data) } } : {}),
   };
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+function fromBase64(text: string): Uint8Array {
+  const s = atob(text);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+function unpackBackground(bg: PackedClip["background"], what: string): GrayImage | null {
+  if (!bg) return null;
+  const data = fromBase64(bg.base64);
+  if (!(bg.width > 0) || !(bg.height > 0) || data.length !== bg.width * bg.height) throw new Error(`${what}: "background" không hợp lệ.`);
+  return { width: bg.width, height: bg.height, data };
 }
 
 export function unpackClip(packed: PackedClip, what = "poses"): PoseClip & { video?: string } {
@@ -133,6 +157,7 @@ export function unpackClip(packed: PackedClip, what = "poses"): PoseClip & { vid
     durationMs: packed.durationMs,
     width: packed.width,
     height: packed.height,
+    background: unpackBackground(packed.background, what),
   };
 }
 

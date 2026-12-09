@@ -30,10 +30,25 @@ export function trackClip(clip: PoseClip, pick: SubjectPick | null, browser: Bro
   return selectSubject(clip.candidates, { pick });
 }
 
-/** Judge the athlete's frames with a fresh analyzer for this exercise and options. */
-export function analyzeTracked(exercise: ExerciseId, options: ExerciseOptions, clip: PoseClip, tracked: TrackedClip): ClipAnalysis {
-  return analyzeClip(EXERCISES[exercise].create(options), tracked.subject, {
-    flags: tracked.occluded,
-    timeOf: (i) => (i + 0.5) * clip.frameDurationMs, // frame centres, same clock as the poses
-  });
+/**
+ * Judge the athlete's frames with a fresh analyzer for this exercise and options.
+ * `browser`: the browser run of the same video, whose still background (the bar
+ * in the picture) also serves poses imported from elsewhere.
+ */
+export function analyzeTracked(
+  exercise: ExerciseId,
+  options: ExerciseOptions,
+  clip: PoseClip,
+  tracked: TrackedClip,
+  browser: Pick<PoseClip, "background"> | null = null,
+): ClipAnalysis {
+  return analyzeClip(
+    EXERCISES[exercise].create(options),
+    tracked.subject,
+    {
+      flags: tracked.occluded,
+      timeOf: (i) => (i + 0.5) * clip.frameDurationMs, // frame centres, same clock as the poses
+    },
+    { background: clip.background ?? browser?.background ?? null },
+  );
 }

@@ -1,3 +1,4 @@
+import type { BarLine, GrayImage } from "../scene/bar";
 import type { PoseFrame } from "../pose/types";
 
 export type ExerciseId = "squat" | "pullup";
@@ -99,6 +100,14 @@ export interface ClipContext {
   rollFrames: number;
   /** Time between frames, ms. */
   frameMs: number;
+  /** The pull-up bar found in the picture (normalized image coords, before levelling); null = not found / not looked for. */
+  bar: BarLine | null;
+}
+
+/** What the video itself shows besides the poses, for prepare(). */
+export interface ClipScene {
+  /** Per-pixel median of frames spread over the clip: what stays still (scene/bar.ts). */
+  background?: GrayImage | null;
 }
 
 export interface ExerciseAnalyzer {
@@ -109,7 +118,7 @@ export interface ExerciseAnalyzer {
    * and the frame rate for this clip. Without it, the view is tracked frame by
    * frame and nothing is levelled.
    */
-  prepare(frames: ReadonlyArray<PoseFrame | null>): ClipContext;
+  prepare(frames: ReadonlyArray<PoseFrame | null>, scene?: ClipScene): ClipContext;
   /**
    * Pass `null` when no person was detected in the frame, with `hidden` when
    * that is because someone else is in front of the athlete.

@@ -2,6 +2,7 @@
  * Synthetic pose builders for unit tests. Coordinates are "world" meters,
  * y-down, like MediaPipe. Image coords are a simple orthographic projection.
  */
+import type { GrayImage } from "../scene/bar";
 import { LANDMARK_COUNT, LM } from "../pose/landmarks";
 import type { Landmark, PoseFrame } from "../pose/types";
 
@@ -237,4 +238,22 @@ export function rollCamera(f: PoseFrame, deg: number): PoseFrame {
     }),
     world: f.world.map((l) => ({ ...l, x: l.x * c - l.y * s, y: l.x * s + l.y * c })),
   };
+}
+
+/**
+ * Still background of a pull-up clip (square, like pullupFrame's aspect 1): a dark
+ * bar `thickness` px thick across the picture at height `barY` (normalized), on a
+ * lightly noisy wall.
+ */
+export function barBackground(barY: number, size = 320, thickness = 4): GrayImage {
+  const data = new Uint8Array(size * size);
+  let s = 7;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      const noise = ((s / 2 ** 32) - 0.5) * 16;
+      data[y * size + x] = Math.round((Math.abs(y - barY * size) <= thickness / 2 ? 40 : 170) + noise);
+    }
+  }
+  return { width: size, height: size, data };
 }

@@ -88,7 +88,7 @@ export function clipBytes(clip: PoseClip | null): number {
   if (!clip) return 0;
   let points = 0;
   for (const people of clip.candidates) for (const p of people) points += p.image.length + p.world.length;
-  return points * 4 * 8;
+  return points * 4 * 8 + (clip.background?.data.length ?? 0);
 }
 
 export const newSessionId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;

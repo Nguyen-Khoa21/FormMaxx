@@ -129,8 +129,8 @@ export default function App() {
 
   // 3) Exercise analysis over the athlete's frames — cheap, re-runs when exercise/options change.
   const analyze = useCallback(
-    (c: PoseClip, t: TrackedClip) => analyzeTracked(exerciseId, { barPosition, pullupMode }, c, t),
-    [exerciseId, barPosition, pullupMode],
+    (c: PoseClip, t: TrackedClip) => analyzeTracked(exerciseId, { barPosition, pullupMode }, c, t, browserClip),
+    [exerciseId, barPosition, pullupMode, browserClip],
   );
   const analysis = useMemo(() => (clip && tracked ? analyze(clip, tracked) : null), [clip, tracked, analyze]);
 
@@ -340,8 +340,8 @@ export default function App() {
       canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
       return;
     }
-    drawPose(canvas, video, tracked.subject[frameIndex], current, tracked.others[frameIndex]);
-  }, [tracked, current, frameIndex, source.videoRef, videoSize]);
+    drawPose(canvas, video, tracked.subject[frameIndex], current, tracked.others[frameIndex], analysis?.context.bar ?? null);
+  }, [tracked, current, frameIndex, source.videoRef, videoSize, analysis]);
 
   return (
     <div className="min-h-full">
@@ -546,6 +546,7 @@ export default function App() {
               people: tracked ? String(tracked.people) : "—",
               view: analysis && Number.isFinite(analysis.context.yaw) ? `${analysis.context.view} (${Math.round(analysis.context.yaw)}°)` : "—",
               roll: analysis ? rollText(analysis.context) : "—",
+              ...(exerciseId === "pullup" ? { bar: analysis ? barText(analysis.context) : "—" } : {}),
             }}
           />
         </aside>
@@ -559,6 +560,12 @@ function rollText(ctx: ClipContext): string {
   if (ctx.rollDeg) return `${ctx.rollDeg.toFixed(1)}° (đã chỉnh, ${ctx.rollFrames} khung)`;
   if (Number.isNaN(ctx.measuredRollDeg)) return "— (ít khung đứng thẳng)";
   return `0 (đo ${ctx.measuredRollDeg.toFixed(1)}°)`;
+}
+
+/** The pull-up bar: found in the picture, or guessed from the hands. */
+function barText(ctx: ClipContext): string {
+  if (!ctx.bar) return "đoán từ tay (không thấy rõ xà trong hình)";
+  return `thấy trong hình (nghiêng ${ctx.bar.angleDeg.toFixed(1)}°, rõ ×${Number.isFinite(ctx.bar.distinctness) ? ctx.bar.distinctness.toFixed(1) : "∞"})`;
 }
 
 const pct = (part: number, total: number) => `${total ? Math.round((part / total) * 100) : 0}%`;

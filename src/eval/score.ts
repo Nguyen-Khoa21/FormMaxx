@@ -1,6 +1,6 @@
 import { analyzeClip } from "../exercises/analyzeClip";
 import { EXERCISES, type ExerciseId } from "../exercises";
-import type { FaultVerdict, RepRecord, VerdictStatus } from "../exercises/types";
+import type { ClipScene, FaultVerdict, RepRecord, VerdictStatus } from "../exercises/types";
 import { parsePoseFile } from "../pose/importClip";
 import { selectSubject } from "../pose/selectSubject";
 
@@ -49,6 +49,8 @@ export interface ClipOutcome {
   repTimes: { start: number; end: number; counted: boolean }[];
   /** Frames per camera view the analyzer detected. */
   viewsSeen: Record<string, number>;
+  /** The pull-up bar was found in the picture (else guessed from the hands). */
+  barFound: boolean;
   outcomes: RepOutcome[];
 }
 
@@ -61,13 +63,20 @@ function repFor(history: RepRecord[], label: EvalClip["labels"][number], n: numb
   return history.find((r) => t >= r.startMs - 300 && t <= r.startMs + r.durationMs + 300);
 }
 
-export function scoreClip(clip: EvalClip, text: string, options = { barPosition: "none" as const, pullupMode: "strict" as const }): ClipOutcome {
+export function scoreClip(
+  clip: EvalClip,
+  text: string,
+  options = { barPosition: "none" as const, pullupMode: "strict" as const },
+  scene?: ClipScene,
+): ClipOutcome {
   const pose = parsePoseFile(text);
   const tracked = selectSubject(pose.candidates);
-  const analysis = analyzeClip(EXERCISES[clip.exercise].create(options), tracked.subject, {
-    flags: tracked.occluded,
-    timeOf: (i) => (i + 0.5) * pose.frameDurationMs,
-  });
+  const analysis = analyzeClip(
+    EXERCISES[clip.exercise].create(options),
+    tracked.subject,
+    { flags: tracked.occluded, timeOf: (i) => (i + 0.5) * pose.frameDurationMs },
+    scene,
+  );
   const history = [...analysis.history].sort((a, b) => a.startMs - b.startMs);
   const outcomes: RepOutcome[] = [];
   clip.labels.forEach((label, n) => {
@@ -88,7 +97,7 @@ export function scoreClip(clip: EvalClip, text: string, options = { barPosition:
   const repTimes = history.map((r) => ({ start: sec(r.startMs), end: sec(r.startMs + r.durationMs), counted: r.counted }));
   const viewsSeen: Record<string, number> = {};
   for (const r of analysis.perFrame) if (r.view) viewsSeen[r.view] = (viewsSeen[r.view] ?? 0) + 1;
-  return { clip: clip.file, view: clip.view, repsExpected: clip.reps, repsCounted: analysis.reps, partialReps: analysis.partialReps, repTimes, viewsSeen, outcomes };
+  return { clip: clip.file, view: clip.view, repsExpected: clip.reps, repsCounted: analysis.reps, partialReps: analysis.partialReps, repTimes, viewsSeen, barFound: !!analysis.context.bar, outcomes };
 }
 
 export interface FaultSummary {

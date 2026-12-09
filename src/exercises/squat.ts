@@ -26,6 +26,7 @@ import type {
   AngleReading,
   CameraView,
   ClipContext,
+  ClipScene,
   ExerciseAnalyzer,
   FaultDef,
   FaultVerdict,
@@ -156,7 +157,7 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     this.rep = this.newRep(0);
   }
 
-  prepare(frames: ReadonlyArray<PoseFrame | null>): ClipContext {
+  prepare(frames: ReadonlyArray<PoseFrame | null>, _scene?: ClipScene): ClipContext {
     const minVis = this.common.minVisibility;
     this.ctx = baseContext(frames, {
       frontMaxYaw: this.cfg.frontMaxYaw,

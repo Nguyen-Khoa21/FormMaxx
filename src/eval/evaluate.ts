@@ -181,7 +181,7 @@ export function runFixture(fx: EvalFixture): Array<{ engine: string; clip: PoseC
   return [browser, imported]
     .filter((c): c is PoseClip => c !== null)
     .map((clip) => {
-      const analysis = analyzeTracked(fx.exercise, fx.options, clip, trackClip(clip, fx.pick, browserRun));
+      const analysis = analyzeTracked(fx.exercise, fx.options, clip, trackClip(clip, fx.pick, browserRun), browser);
       return { engine: clip.engine, clip, reps: analysis.history, context: analysis.context };
     });
 }

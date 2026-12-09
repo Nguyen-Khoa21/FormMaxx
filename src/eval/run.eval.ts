@@ -13,7 +13,9 @@ import { join, resolve } from "node:path";
 import { it } from "vitest";
 import { PULLUP_FAULTS } from "../exercises/pullup";
 import { SQUAT_FAULTS } from "../exercises/squat";
+import type { ClipScene } from "../exercises/types";
 import { scoreClip, summarize, toMarkdown, type ClipOutcome, type EvalClip } from "./score";
+import { videoBackground } from "./video";
 
 const DIR = resolve(process.env.EVAL_DIR ?? "server/jobs/eval");
 
@@ -58,11 +60,11 @@ interface ClipLabels {
   reps: ({ t: number } & Record<string, number>)[];
 }
 
-function labelledClips(): { clip: EvalClip; path: string }[] {
+function labelledClips(): { clip: EvalClip; path: string; video: string }[] {
   const path = join(DIR, "labels/pexels_src.json");
   if (!existsSync(path)) return [];
   const doc = JSON.parse(readFileSync(path, "utf8")) as Record<string, ClipLabels | string>;
-  const out: { clip: EvalClip; path: string }[] = [];
+  const out: { clip: EvalClip; path: string; video: string }[] = [];
   for (const [id, entry] of Object.entries(doc)) {
     if (typeof entry === "string") continue;
     const labels = entry.reps.map(({ t, ...faults }) => ({
@@ -71,18 +73,34 @@ function labelledClips(): { clip: EvalClip; path: string }[] {
     }));
     for (const [engine, source] of [["sam3d", "Pexels pull-up — SAM 3D Body"], ["mediapipe", "Pexels pull-up — MediaPipe Heavy (Python)"]] as const) {
       const file = `runs/${id}.${engine}.app.json`;
-      out.push({ path: join(DIR, file), clip: { file, exercise: "pullup", view: entry.view, source, reps: entry.reps.length, labels } });
+      out.push({ path: join(DIR, file), video: join(DIR, `pexels/${id}.mp4`), clip: { file, exercise: "pullup", view: entry.view, source, reps: entry.reps.length, labels } });
     }
   }
   return out;
 }
 
+/**
+ * The still background of the clip's video, as the app keeps it from its own run
+ * (finds the pull-up bar in the picture). EVAL_NO_SCENE=1 leaves it out, to compare.
+ */
+const backgrounds = new Map<string, ClipScene>();
+function sceneOf(video: string | undefined, poseText: string): ClipScene | undefined {
+  if (!video || process.env.EVAL_NO_SCENE || !existsSync(video)) return undefined;
+  if (!backgrounds.has(video)) {
+    const { width, height, frameCount } = JSON.parse(poseText) as { width: number; height: number; frameCount: number };
+    backgrounds.set(video, { background: videoBackground(video, width, height, frameCount) });
+  }
+  return backgrounds.get(video);
+}
+
 it("eval", { timeout: 600_000 }, () => {
-  const sets = [...ec3dClips(), ...labelledClips()];
+  const sets: { clip: EvalClip; path: string; video?: string }[] = [...ec3dClips(), ...labelledClips()];
   const results: (ClipOutcome & { source: string; exercise: string })[] = [];
-  for (const { clip, path } of sets) {
+  for (const { clip, path, video } of sets) {
     if (!existsSync(path)) continue;
-    results.push({ ...scoreClip(clip, readFileSync(path, "utf8")), source: clip.source, exercise: clip.exercise });
+    const text = readFileSync(path, "utf8");
+    const scene = sceneOf(video, text);
+    results.push({ ...scoreClip(clip, text, undefined, scene), source: clip.source, exercise: clip.exercise });
   }
   const sections: string[] = [];
   for (const source of [...new Set(results.map((r) => r.source))]) {

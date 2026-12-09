@@ -1,6 +1,7 @@
 import type { AnalysisResult } from "../exercises/types";
 import { BODY_CONNECTIONS, BODY_JOINTS } from "../pose/landmarks";
 import type { PoseFrame } from "../pose/types";
+import { barYAt, type BarLine } from "../scene/bar";
 
 const COLORS = {
   bone: "rgba(190, 242, 100, 0.9)", // lime-300
@@ -12,6 +13,8 @@ const COLORS = {
   /** Everyone who is not the athlete: shown so it is clear they were ignored. */
   other: "rgba(228, 228, 231, 0.85)", // zinc-200, dashed
   otherOutline: "rgba(9, 9, 11, 0.55)",
+  /** The pull-up bar found in the picture. */
+  bar: "rgba(56, 189, 248, 0.9)", // sky-400
 };
 
 const MIN_VIS = 0.4;
@@ -56,6 +59,7 @@ export function drawPose(
   frame: PoseFrame | null,
   result: AnalysisResult,
   others: readonly PoseFrame[] = [],
+  bar: Pick<BarLine, "a" | "b"> | null = null,
 ) {
   const W = video.videoWidth;
   const H = video.videoHeight;
@@ -69,6 +73,7 @@ export function drawPose(
   ctx.clearRect(0, 0, W, H);
   const unit = Math.max(2, Math.min(W, H) / 220);
   for (const o of others) drawOther(ctx, o, W, H, unit);
+  if (bar) drawBar(ctx, bar, W, H, unit);
   if (!frame) return;
 
   const pts = frame.image;
@@ -123,4 +128,20 @@ export function drawPose(
     ctx.fillStyle = hot.get(a.joint) ?? COLORS.label;
     ctx.fillText(text, x + pad, y);
   }
+}
+
+/** The pull-up bar found in the picture: a thin dashed line along it, a little past the hands. */
+function drawBar(ctx: CanvasRenderingContext2D, bar: Pick<BarLine, "a" | "b">, W: number, H: number, unit: number) {
+  const span = bar.b.x - bar.a.x;
+  const x0 = bar.a.x - 0.4 * span;
+  const x1 = bar.b.x + 0.4 * span;
+  ctx.save();
+  ctx.strokeStyle = COLORS.bar;
+  ctx.lineWidth = unit * 0.8;
+  ctx.setLineDash([unit * 4, unit * 3]);
+  ctx.beginPath();
+  ctx.moveTo(x0 * W, barYAt(bar, x0) * H);
+  ctx.lineTo(x1 * W, barYAt(bar, x1) * H);
+  ctx.stroke();
+  ctx.restore();
 }
