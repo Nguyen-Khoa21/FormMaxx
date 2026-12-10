@@ -139,6 +139,12 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
   private lastView: CameraView = "front";
   /** Set by prepare() (offline): view, side facing the camera, camera roll and frame rate of the clip. */
   private ctx: ClipContext | null = null;
+  /**
+   * Poses from a fitted 3D body model (ClipScene.bodyModel): their depth is real,
+   * so the checks that look along the body's side (depth, torso lean, lockout)
+   * are judged from any camera angle, on the 3D joints.
+   */
+  private bodyModel = false;
   /** Frames a per-rep extreme / live fault must last (from the frame rate once known). */
   private minFrames: number;
 
@@ -157,8 +163,9 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     this.rep = this.newRep(0);
   }
 
-  prepare(frames: ReadonlyArray<PoseFrame | null>, _scene?: ClipScene): ClipContext {
+  prepare(frames: ReadonlyArray<PoseFrame | null>, scene?: ClipScene): ClipContext {
     const minVis = this.common.minVisibility;
+    this.bodyModel = !!scene?.bodyModel;
     this.ctx = baseContext(frames, {
       frontMaxYaw: this.cfg.frontMaxYaw,
       sideMinYaw: this.cfg.sideMinYaw,
@@ -188,7 +195,7 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     if (this.phase === "ASCENT") {
       const rec = this.finishRep(this.lastT, this.lastView);
       const lockout =
-        this.lastView === "side" ? uncertain(SQUAT_FAULTS.noLockout, "low_quality") : notApplicable(SQUAT_FAULTS.noLockout, "wrong_view");
+        this.sagittal(this.lastView) ? uncertain(SQUAT_FAULTS.noLockout, "low_quality") : notApplicable(SQUAT_FAULTS.noLockout, "wrong_view");
       const verdicts = [...rec.verdicts, lockout];
       this.history = this.history.map((r) => (r === rec ? { ...rec, verdicts, faults: failsOf(verdicts) } : r));
       this.phase = "TOP";
@@ -208,6 +215,7 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     this.lastT = 0;
     this.lastView = "front";
     this.ctx = null;
+    this.bodyModel = false;
     this.minFrames = this.common.faultMinFrames;
     this.tracker = new FaultTracker(this.minFrames);
     this.rep = this.newRep(0);
@@ -285,9 +293,24 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     const torsoMinusShin = torsoLean - shinLean;
     const hipAngle = jointAngle(w[P.shoulder], w[P.hip], w[P.knee]);
 
-    // Side view depth: hip joint centre vs knee joint centre, in thigh lengths (y points down).
-    const thighI = imageDistance(im[P.hip], im[P.knee], aspect);
-    const hipBelowKnee = thighI > 0 ? (im[P.hip].y - im[P.knee].y) / thighI : NaN;
+    // Depth: hip joint centre vs knee joint centre, in thigh lengths (y points down).
+    // Side view: in the picture. A 3D body model seen from elsewhere: on its 3D joints, both legs averaged.
+    const hipBelowKnee = (() => {
+      if (view === "side") {
+        const thighI = imageDistance(im[P.hip], im[P.knee], aspect);
+        return thighI > 0 ? (im[P.hip].y - im[P.knee].y) / thighI : NaN;
+      }
+      if (!this.bodyModel) return NaN;
+      const legs = (["left", "right"] as const).filter((s) => (s === "left" ? leftOk : rightOk));
+      const per = legs.map((s) => {
+        const hip = w[SIDE[s].hip];
+        const kn = w[SIDE[s].knee];
+        const thigh = Math.hypot(hip.x - kn.x, hip.y - kn.y, hip.z - kn.z);
+        return thigh > 0 ? (hip.y - kn.y) / thigh : NaN;
+      });
+      return per.length ? per.reduce((a, v) => a + v, 0) / per.length : NaN;
+    })();
+    const sagittal = this.sagittal(view);
 
     // Heel rise in shin lengths: positive = heel higher than toes.
     const heelVisible = allVisible(im, [P.heel, P.foot], minVis);
@@ -366,7 +389,7 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
       this.turn.push(knee);
       r.kneeFlexion.push(kneeFlexion);
       r.torsoMinusShin.push(torsoMinusShin);
-      if (view === "side") r.hipBelowKnee.push(hipBelowKnee);
+      if (sagittal) r.hipBelowKnee.push(hipBelowKnee);
       r.heelFrames++;
       if (heelVisible) r.heelVisibleFrames++;
       if (this.heelBaseline !== null) r.heelRise.push(heelRise - this.heelBaseline);
@@ -374,7 +397,7 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
       r.kneeDiff.push(leftOk && rightOk && knee < 130 ? Math.abs(kneeL - kneeR) : NaN);
 
       const deepNow =
-        view === "side" && Number.isFinite(hipBelowKnee)
+        sagittal && Number.isFinite(hipBelowKnee)
           ? hipBelowKnee >= this.cfg.depthHipBelowKnee
           : kneeFlexion >= this.cfg.depthKneeFlexion;
       if (deepNow) r.reachedDepth = true;
@@ -401,7 +424,7 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     const c = this.cfg;
     const detected: ActiveFault[] = [];
     if (inRep) {
-      if (view === "side" && torsoMinusShin > c.maxTorsoMinusShin + c.torsoAllowance[c.barPosition] + c.torsoBand) {
+      if (sagittal && torsoMinusShin > c.maxTorsoMinusShin + c.torsoAllowance[c.barPosition] + c.torsoBand) {
         detected.push(fault(SQUAT_FAULTS.torsoLean, [P.shoulder, P.hip, P.knee, P.ankle]));
       }
       if (view === "front" && inValgusWindow && fppaIncrease > c.valgusFppaIncrease + c.valgusBand) {
@@ -432,7 +455,7 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     if (rightOk) angles.push({ key: "kneeR", label: "Gối phải", value: kneeR, joint: LM.RIGHT_KNEE });
     angles.push({ key: "hip", label: "Hông", value: hipAngle, joint: P.hip });
     angles.push({ key: "torso", label: "Thân nghiêng", value: torsoLean, joint: P.shoulder });
-    if (view === "side") angles.push({ key: "torsoVsShin", label: "Thân − cẳng chân", value: torsoMinusShin, joint: P.hip });
+    if (sagittal) angles.push({ key: "torsoVsShin", label: "Thân − cẳng chân", value: torsoMinusShin, joint: P.hip });
 
     return this.snapshot({
       angles,
@@ -460,11 +483,16 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     });
   }
 
-  /** Depth: hip-vs-knee decides in side view; knee flexion is the fallback elsewhere. */
+  /** Side view, or any view on a 3D body model: the checks that look along the body's side apply. */
+  private sagittal(view: CameraView): boolean {
+    return view === "side" || this.bodyModel;
+  }
+
+  /** Depth: hip-vs-knee decides in side view (any view on a 3D body model); knee flexion is the fallback elsewhere. */
   private depthVerdict(view: CameraView): FaultVerdict {
     const r = this.rep;
     const c = this.cfg;
-    if (view === "side" && Number.isFinite(r.hipBelowKnee.value)) {
+    if (this.sagittal(view) && Number.isFinite(r.hipBelowKnee.value)) {
       return judge(SQUAT_FAULTS.shallow, r.hipBelowKnee.value, c.depthHipBelowKnee, c.depthHipBelowKneeBand, false);
     }
     return judge(SQUAT_FAULTS.shallow, r.kneeFlexion.value, c.depthKneeFlexion, c.depthKneeFlexionBand, false);
@@ -487,7 +515,7 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     const depth = this.turn.atGap ? hiddenTurnVerdict(this.depthVerdict(view)) : this.depthVerdict(view);
     return [
       depth,
-      side
+      this.sagittal(view)
         ? judge(F.torsoLean, r.torsoMinusShin.value, c.maxTorsoMinusShin + c.torsoAllowance[c.barPosition], c.torsoBand, true)
         : notApplicable(F.torsoLean, "wrong_view"),
       heel,
@@ -531,7 +559,7 @@ export class SquatAnalyzer implements ExerciseAnalyzer {
     if (!p) return null;
     const c = this.cfg;
     let v: FaultVerdict;
-    if (p.view !== "side") {
+    if (!this.sagittal(p.view)) {
       // Knee/hip extension mostly happens along the camera axis from the front (and partly from a diagonal).
       v = notApplicable(SQUAT_FAULTS.noLockout, "wrong_view");
     } else if (!Number.isFinite(p.knee.value) || !Number.isFinite(p.hip.value)) {
