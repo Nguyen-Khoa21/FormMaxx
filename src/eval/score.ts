@@ -39,6 +39,20 @@ export interface RepOutcome {
   reason?: string;
 }
 
+/** Hand labels of one pull-up clip (server/jobs/eval/labels): per scored rep, its top time and faults (1 = fault). */
+export interface PullupClipLabels {
+  reps: ({ t: number } & Record<string, number>)[];
+  /** Pulls in the whole clip, when only some of them were scored (`reps`). */
+  reps_total?: number;
+}
+
+/**
+ * Full reps the app should count: every pull in the clip, less the scored ones
+ * whose chin stayed under the bar (those are partial reps by the counting rule).
+ */
+export const expectedFullReps = (labels: PullupClipLabels): number =>
+  (labels.reps_total ?? labels.reps.length) - labels.reps.filter((r) => r.chin === 1).length;
+
 export interface ClipOutcome {
   clip: string;
   view: string;
@@ -75,7 +89,7 @@ export function scoreClip(
     EXERCISES[clip.exercise].create(options),
     tracked.subject,
     { flags: tracked.occluded, timeOf: (i) => (i + 0.5) * pose.frameDurationMs },
-    { ...scene, bodyModel: isBodyModel(pose.engine) },
+    { ...scene, bodyModel: scene?.bodyModel ?? isBodyModel(pose.engine) },
   );
   const history = [...analysis.history].sort((a, b) => a.startMs - b.startMs);
   const outcomes: RepOutcome[] = [];

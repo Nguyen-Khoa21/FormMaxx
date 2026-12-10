@@ -5,6 +5,7 @@ import type { FaultVerdict, RepRecord, VerdictStatus } from "../exercises/types"
 import type { PoseClip } from "../pose/extractSequence";
 import { barBackground, path, squatFrame } from "../test/synth";
 import { faultRates, matchReps, scoreReps, suggestCut, suggestCuts, type FaultSample } from "./evaluate";
+import { expectedFullReps } from "./score";
 import { buildFixture, EVAL_FORMAT, parseFixture, serializeFixture, unpackClip, type EvalFixture, type LabeledRep } from "./fixture";
 import { evaluateFiles, formatReport } from "./report";
 
@@ -226,6 +227,13 @@ describe("fixtures", () => {
     const stored = unpackClip(parseFixture(serializeFixture(fx), "set.json").poses.imported!);
     expect(stored.candidates[0][0].chin).toEqual({ x: 0.51, y: 0.32, z: -0.1, visibility: 0.9 });
     expect(stored.candidates[1][0]?.chin).toBeUndefined();
+  });
+
+  it("expects every pull in the clip as a full rep, except the scored ones whose chin stayed under the bar", () => {
+    const rep = (t: number, chin?: number) => ({ t, ...(chin === undefined ? {} : { chin }) });
+    expect(expectedFullReps({ reps: [rep(1, 0), rep(2), rep(3, 0)] })).toBe(3);
+    // 10 pulls, only the last 4 scored, all with the chin under the bar: 6 full reps (+ 4 partial).
+    expect(expectedFullReps({ reps_total: 10, reps: [rep(10, 1), rep(14, 1), rep(16, 1), rep(18, 1)] })).toBe(6);
   });
 
   it("rejects files with mistakes, saying where", () => {
