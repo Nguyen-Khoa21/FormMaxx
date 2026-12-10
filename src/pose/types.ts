@@ -22,4 +22,10 @@ export interface PoseFrame {
   timestamp: number;
   /** videoWidth / videoHeight — needed to compare x and y distances in `image`. */
   aspect: number;
+  /**
+   * The chin, in `image` coordinates (z: metres from the hips, like `world`), when
+   * the pose model gives one (SAM 3D Body, placed from the whole head, also from
+   * behind). MediaPipe's 33 points have no chin: the analyzers then estimate it.
+   */
+  chin?: Landmark;
 }

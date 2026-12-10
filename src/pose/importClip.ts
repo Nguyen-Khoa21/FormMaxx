@@ -8,6 +8,9 @@ import type { Landmark, PoseFrame } from "./types";
  */
 export const IMPORT_FORMAT = "formmaxx-pose-v1";
 
+/** Poses from a fitted 3D body model (server/pose3d: SAM 3D Body), as named in the file's "engine". */
+export const isBodyModel = (engine: string): boolean => /SAM 3D Body/i.test(engine);
+
 interface FileFrame {
   /** Video frame index. */
   i: number;
@@ -16,6 +19,8 @@ interface FileFrame {
   image?: number[][];
   /** 33 × [x, y, z] meters, origin between the hips, y down. */
   world?: number[][];
+  /** Optional chin, [x, y, z, visibility] like an `image` point. */
+  chin?: number[];
 }
 
 interface PoseFile {
@@ -49,7 +54,12 @@ function landmarks(rows: unknown, width: number, what: string, frame: number): L
   });
 }
 
-type Pose = { image: Landmark[]; world: Landmark[] };
+type Pose = { image: Landmark[]; world: Landmark[]; chin?: Landmark };
+
+function point(row: unknown): Landmark | undefined {
+  if (!Array.isArray(row) || row.length < 4 || !row.slice(0, 4).every(isNum)) return undefined;
+  return { x: row[0], y: row[1], z: row[2], visibility: row[3] };
+}
 
 /** Longest run of skipped frames (in video frames) that is filled by interpolation. */
 const MAX_INTERP_GAP = 8;
@@ -68,7 +78,9 @@ const lerp = (a: Landmark, b: Landmark, w: number): Landmark => ({
  * running the model on them (copying the nearest frame: ~2.7°).
  */
 function lerpPose(a: Pose, b: Pose, w: number): Pose {
-  return { image: a.image.map((p, i) => lerp(p, b.image[i], w)), world: a.world.map((p, i) => lerp(p, b.world[i], w)) };
+  const pose: Pose = { image: a.image.map((p, i) => lerp(p, b.image[i], w)), world: a.world.map((p, i) => lerp(p, b.world[i], w)) };
+  if (a.chin && b.chin) pose.chin = lerp(a.chin, b.chin, w);
+  return pose;
 }
 
 /** Parse an exported pose file into a clip with one entry per video frame. */
@@ -90,7 +102,10 @@ export function parsePoseFile(text: string): ImportedClip {
     .map((f) => {
       if (!Number.isInteger(f?.i) || f.i < 0) fail("Có khung thiếu chỉ số i.");
       if (f.missing) return { i: f.i, pose: null };
-      return { i: f.i, pose: { image: landmarks(f.image, 4, "image", f.i), world: landmarks(f.world, 3, "world", f.i) } };
+      const pose: Pose = { image: landmarks(f.image, 4, "image", f.i), world: landmarks(f.world, 3, "world", f.i) };
+      const chin = point(f.chin);
+      if (chin) pose.chin = chin;
+      return { i: f.i, pose };
     })
     .sort((a, b) => a.i - b.i);
 

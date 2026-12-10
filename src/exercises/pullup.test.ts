@@ -4,6 +4,7 @@ import type { PullupConfig } from "./config";
 import { analyzeClip } from "./analyzeClip";
 import { PULLUP_FAULTS, PullupAnalyzer } from "./pullup";
 import type { AnalysisResult, VerdictStatus } from "./types";
+import type { PoseFrame } from "../pose/types";
 
 function run(elbows: number[], extra: (elbow: number, i: number) => Omit<PullupPose, "elbow"> = () => ({}), cfg: Partial<PullupConfig> = {}) {
   const a = new PullupAnalyzer(cfg);
@@ -188,6 +189,55 @@ describe("PullupAnalyzer", () => {
     expect(status(result, PULLUP_FAULTS.swing.id)).toBe("not_applicable");
   });
 
+  describe("3D body model: kip and swing judged from any camera angle", () => {
+    // SAM 3D Body has real depth: knees driven up or hips swinging fore-aft show from the front or behind too.
+    const clip = (pose: (elbow: number, i: number) => Omit<PullupPose, "elbow">, bodyModel = true) =>
+      analyzeClip(
+        new PullupAnalyzer(),
+        [...hang(), ...path([175, 45, 175]), ...hang()].map((elbow, i) => pullupFrame({ elbow, ...pose(elbow, i) }, i * 33)),
+        undefined,
+        { bodyModel },
+      );
+    const verdict = (r: { history: AnalysisResult["history"] }, id: string) => r.history[0]?.verdicts.find((v) => v.fault.id === id);
+
+    it("front view: knees driven up fail kip", () => {
+      const res = clip((e) => ({ kneeRaise: e < 120 ? 60 : 0 }));
+      expect(res.context.view).toBe("front");
+      expect(verdict(res, PULLUP_FAULTS.kip.id)?.status).toBe("fail");
+    });
+
+    it("front view: hips swinging fore and aft fail swing; a still body passes both", () => {
+      const swung = clip((_e, i) => ({ hipZ: Math.sin(i / 2) * 0.25 }));
+      expect(verdict(swung, PULLUP_FAULTS.swing.id)?.status).toBe("fail");
+      const still = clip(() => ({}));
+      expect(verdict(still, PULLUP_FAULTS.swing.id)?.status).toBe("pass");
+      expect(verdict(still, PULLUP_FAULTS.kip.id)?.status).toBe("pass");
+    });
+
+    it("seen from behind too", () => {
+      const res = clip((e) => ({ yaw: 180, kneeRaise: e < 120 ? 60 : 0 }));
+      expect(verdict(res, PULLUP_FAULTS.kip.id)?.status).toBe("fail");
+    });
+
+    it("swing is uncertain, not a pass, when the arms were hardly seen during the rep", () => {
+      // From behind the arms are hidden for most of the pull: no hands to measure the hips against.
+      const frames = [...hang(), ...path([175, 45, 175]), ...hang()].map((elbow, i) => {
+        const f = pullupFrame({ elbow }, i * 33);
+        if (elbow < 170) for (const k of [13, 14, 15, 16]) f.image[k] = { ...f.image[k], visibility: 0.02 };
+        return f;
+      });
+      const res = analyzeClip(new PullupAnalyzer(), frames, undefined, { bodyModel: true });
+      expect(res.reps).toBe(1);
+      expect(verdict(res, PULLUP_FAULTS.swing.id)?.status).toBe("uncertain");
+    });
+
+    it("without a body model (MediaPipe) the front view still leaves them unjudged", () => {
+      const res = clip((e) => ({ kneeRaise: e < 120 ? 60 : 0 }), false);
+      expect(verdict(res, PULLUP_FAULTS.kip.id)?.reason).toBe("wrong_view");
+      expect(verdict(res, PULLUP_FAULTS.swing.id)?.reason).toBe("wrong_view");
+    });
+  });
+
   it("front view does not judge kip or swing (wrong camera angle)", () => {
     const { result } = run(path([175, 45, 175]), (e) => ({ kneeRaise: e < 120 ? 60 : 0 }));
     expect(result.view).toBe("front");
@@ -230,6 +280,17 @@ describe("PullupAnalyzer", () => {
       expect(v?.status).toBe("uncertain");
       expect(v?.reason).toBe("low_quality");
     }
+  });
+
+  it("a 3D body model that reads straight arms: a set that never straightens fails lockout", () => {
+    // SAM 3D Body reads real dead hangs at 167–171°: arms never past ~130° are the athlete's, not the model's.
+    const frames = path([130, 45, 128, 45, 130, 45, 130]).map((elbow, i) => pullupFrame({ elbow }, i * 33));
+    const lockouts = (bodyModel: boolean) =>
+      analyzeClip(new PullupAnalyzer(), frames, undefined, { bodyModel }).history.map(
+        (rep) => rep.verdicts.find((x) => x.fault.id === PULLUP_FAULTS.noLockout.id)?.status,
+      );
+    expect(lockouts(true).filter((s) => s === "fail").length).toBeGreaterThanOrEqual(2);
+    expect(lockouts(false)).not.toContain("fail"); // MediaPipe-like: excused as "can't tell"
   });
 
   it("still fails lockout when the set started from a straight hang but reps turn around bent", () => {
@@ -339,6 +400,60 @@ describe("PullupAnalyzer", () => {
     expect(result.phase).toBe("HANG");
     expect(result.reps).toBe(0);
     expect(result.partialReps).toBe(0);
+  });
+
+  describe("filmed from behind: the arms hidden near the top", () => {
+    // From behind, the head and back hide both arms near the top; the pose model calls them hidden.
+    const armsHidden = (f: PoseFrame) => {
+      for (const i of [13, 14, 15, 16]) f.image[i] = { ...f.image[i], visibility: 0.02 };
+      return f;
+    };
+    const hideTop = (elbows: number[], below = 110) =>
+      elbows.map((elbow, i) => {
+        const f = pullupFrame({ elbow }, i * 33);
+        return elbow < below ? armsHidden(f) : f;
+      });
+    const chinOf = (r: { history: AnalysisResult["history"] }, rep = 0) => r.history[rep]?.verdicts.find((v) => v.fault.id === PULLUP_FAULTS.chinNotOver.id);
+
+    it("the chin over the bar still counts the rep and is judged", () => {
+      const res = analyzeClip(new PullupAnalyzer(), hideTop([...hang(), ...path([175, 30, 175]), ...hang()]));
+      expect(res.reps).toBe(1);
+      expect(res.partialReps).toBe(0);
+      expect(chinOf(res)?.status).toBe("pass");
+      expect(res.perFrame.some((r) => r.debug.armsHidden)).toBe(true);
+    });
+
+    it("a chin that stays below the bar is still a partial rep", () => {
+      const res = analyzeClip(new PullupAnalyzer(), hideTop([...hang(), ...path([175, 85, 175]), ...hang()], 120));
+      expect(res.reps).toBe(0);
+      expect(res.partialReps).toBe(1);
+      expect(chinOf(res)?.status).toBe("fail");
+    });
+
+    it("reps that turn around before the arms straighten are each counted", () => {
+      // Never back to a dead hang: the arms show only around 130°, the head starts each new pull.
+      const res = analyzeClip(new PullupAnalyzer(), hideTop([...hang(), ...path([175, 30, 130, 30, 130, 30, 175]), ...hang()]));
+      expect(res.reps).toBe(3);
+      expect(res.partialReps).toBe(0);
+    });
+
+    it("letting go with the hands out of view adds no rep", () => {
+      const frames = [...hang(), ...path([175, 30, 175]), ...hang()].map((elbow, i) => pullupFrame({ elbow }, i * 33));
+      const t0 = frames.length;
+      // Dropped to the floor (whole body 0.3 lower in the picture, arms not seen), then the head comes back up to hang height...
+      for (let k = 0; k < 40; k++) {
+        const f = armsHidden(pullupFrame({ elbow: 175 }, (t0 + k) * 33));
+        const drop = k < 20 ? 0.3 : 0;
+        f.image = f.image.map((l) => ({ ...l, y: l.y + drop }));
+        frames.push(f);
+      }
+      // ...and hangs again, the arms wobbling a little: no pull.
+      const t1 = frames.length;
+      [...path([175, 160, 175]), ...hang()].forEach((elbow, k) => frames.push(pullupFrame({ elbow }, (t1 + k) * 33)));
+      const res = analyzeClip(new PullupAnalyzer(), frames);
+      expect(res.reps).toBe(1);
+      expect(res.partialReps).toBe(0);
+    });
   });
 
   describe("someone passes in front during a rep", () => {

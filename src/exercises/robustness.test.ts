@@ -190,6 +190,20 @@ describe("pull-up chin over bar", () => {
     expect(runTop(90, { noMouth: true }).out.partialReps).toBe(1);
   });
 
+  it("a chin given by the pose model is used as is: precise from behind, no rough-chin doubt", () => {
+    for (const top of tops) {
+      const model = runTop(top, { noMouth: true, modelChin: true });
+      expect(model.out.perFrame.at(-1)!.debug.chinSource).toBe("model");
+      // The synthetic chin is where the mouth estimate puts it: same reading as a visible face.
+      expect(Math.abs(model.above - runTop(top).above)).toBeLessThan(0.003);
+    }
+    const conf = (pose: Omit<PullupPose, "elbow">) =>
+      runTop(30, pose).out.history[0].verdicts.find((v) => v.fault.id === PULLUP_FAULTS.chinNotOver.id)!.confidence;
+    expect(conf({ noMouth: true, modelChin: true })).toBeCloseTo(conf({}));
+    // The ears-only guess is softened towards 0.5 ("can't tell"); the model chin is not.
+    expect(Math.abs(conf({ noMouth: true }) - 0.5)).toBeLessThan(Math.abs(conf({}) - 0.5));
+  });
+
   it("the bar from the knuckles and from wrist + forearm agree within a centimetre", () => {
     for (const top of tops) expect(Math.abs(runTop(top, { noKnuckles: true }).above - runTop(top).above)).toBeLessThan(0.005);
   });

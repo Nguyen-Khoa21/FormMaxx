@@ -53,8 +53,8 @@ export interface PackedClip {
   durationMs: number;
   width: number;
   height: number;
-  /** Per video frame, every person found: [timestamp, aspect, image 33×[x,y,z,vis], world 33×[x,y,z,vis]]. */
-  frames: Array<Array<[number, number, number[], number[]]>>;
+  /** Per video frame, every person found: [timestamp, aspect, image 33×[x,y,z,vis], world 33×[x,y,z,vis], chin [x,y,z,vis]?]. */
+  frames: Array<Array<[number, number, number[], number[]] | [number, number, number[], number[], number[]]>>;
   /** Still background (scene/bar.ts), grey pixels in base64: lets the eval find the bar as the app did. */
   background?: { width: number; height: number; base64: string };
 }
@@ -99,6 +99,11 @@ function unpackPoints(flat: number[], what: string): Landmark[] {
   return out;
 }
 
+function unpackPoint(flat: number[], what: string): Landmark {
+  if (!Array.isArray(flat) || flat.length !== 4 || !flat.every((x) => typeof x === "number" && Number.isFinite(x))) throw new Error(`${what}: cần 4 số.`);
+  return { x: flat[0], y: flat[1], z: flat[2], visibility: flat[3] };
+}
+
 export function packClip(clip: PoseClip & { video?: string }): PackedClip {
   return {
     engine: clip.engine,
@@ -109,7 +114,10 @@ export function packClip(clip: PoseClip & { video?: string }): PackedClip {
     width: clip.width,
     height: clip.height,
     frames: clip.candidates.map((people) =>
-      people.map((p): [number, number, number[], number[]] => [round(p.timestamp, 1e3), round(p.aspect, 1e6), packPoints(p.image), packPoints(p.world)]),
+      people.map((p) => {
+        const row: [number, number, number[], number[]] = [round(p.timestamp, 1e3), round(p.aspect, 1e6), packPoints(p.image), packPoints(p.world)];
+        return p.chin ? ([...row, packPoints([p.chin])] as [number, number, number[], number[], number[]]) : row;
+      }),
     ),
     ...(clip.background ? { background: { width: clip.background.width, height: clip.background.height, base64: toBase64(clip.background.data) } } : {}),
   };
@@ -141,11 +149,12 @@ export function unpackClip(packed: PackedClip, what = "poses"): PoseClip & { vid
     if (typeof packed[key] !== "number" || !(packed[key] > 0)) throw new Error(`${what}: "${key}" không hợp lệ.`);
   const candidates = packed.frames.map((people, i) => {
     if (!Array.isArray(people)) throw new Error(`${what}: khung ${i} không hợp lệ.`);
-    return people.map(([timestamp, aspect, image, world]): PoseFrame => ({
+    return people.map(([timestamp, aspect, image, world, chin]): PoseFrame => ({
       timestamp,
       aspect,
       image: unpackPoints(image, `${what}, khung ${i}, image`),
       world: unpackPoints(world, `${what}, khung ${i}, world`),
+      ...(chin ? { chin: unpackPoint(chin, `${what}, khung ${i}, chin`) } : {}),
     }));
   });
   return {

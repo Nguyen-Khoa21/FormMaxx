@@ -178,6 +178,11 @@ export const PULLUP_CONFIG = {
    */
   pullStartRise: 0.3,
   /**
+   * Arms hidden, head seen (filmed from behind, near the top): the head alone keeps the count
+   * going, unless it is this many torso lengths below its lowest dead-hang height (let go of the bar).
+   */
+  headOnlyBelowHang: 0.25,
+  /**
    * Hands more than this (torso lengths) below where they hung have left the bar:
    * the chin is not "over the bar" then (letting go put the wrists under the chin
    * and counted a 0.3 s rep at the end of a set).
@@ -228,10 +233,10 @@ export const PULLUP_CONFIG = {
   /** Wrists are often hidden by the bar: below this mean visibility the lockout is "uncertain". */
   lockoutMinWristVisibility: 0.7,
 
-  /** Hip horizontal travel during a rep, in torso lengths, above which = swinging. Side view. */
+  /** Hip fore-aft travel during a rep, in torso lengths, above which = swinging. Side view, or any view with a 3D body model. */
   maxHipSwing: 0.5,
   swingBand: 0.1,
-  /** Hip angle (shoulder–hip–knee) below this = knees driven up (kipping). Side view. */
+  /** Hip angle (shoulder–hip–knee) below this = knees driven up (kipping). Side view, or any view with a 3D body model. */
   minHipAngle: 140,
   kipBand: 8,
   /** L/R elbow angle difference that counts as uneven pulling. Front/back view. */

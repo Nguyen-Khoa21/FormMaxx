@@ -108,6 +108,14 @@ export interface ClipContext {
 export interface ClipScene {
   /** Per-pixel median of frames spread over the clip: what stays still (scene/bar.ts). */
   background?: GrayImage | null;
+  /**
+   * Poses from a fitted 3D body model (SAM 3D Body), not MediaPipe's landmarks:
+   * - a straight arm reads straight (real dead hangs: 167–171°); MediaPipe tops out
+   *   near 150°, so with it a set that never reads straight may still have been;
+   * - depth is real, so fore-aft checks (pull-up kip and swing) work from any
+   *   camera angle, not only side-on.
+   */
+  bodyModel?: boolean;
 }
 
 export interface ExerciseAnalyzer {

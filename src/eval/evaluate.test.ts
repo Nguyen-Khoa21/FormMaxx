@@ -210,6 +210,24 @@ describe("fixtures", () => {
     expect(stored.background).toEqual(browser.background);
   });
 
+  it("keeps the chin a 3D pose model gave", () => {
+    const imported = clipOf("SAM 3D Body");
+    imported.candidates[0] = imported.candidates[0].map((p) => ({ ...p, chin: { x: 0.51, y: 0.32, z: -0.1, visibility: 0.9 } }));
+    const fx = buildFixture({
+      video: { name: "set.mp4", durationMs: imported.durationMs, width: 64, height: 64 },
+      exercise: "pullup",
+      options: { barPosition: "none", pullupMode: "strict" },
+      pick: null,
+      browser: null,
+      imported,
+      reps: [],
+      now: new Date(0),
+    });
+    const stored = unpackClip(parseFixture(serializeFixture(fx), "set.json").poses.imported!);
+    expect(stored.candidates[0][0].chin).toEqual({ x: 0.51, y: 0.32, z: -0.1, visibility: 0.9 });
+    expect(stored.candidates[1][0]?.chin).toBeUndefined();
+  });
+
   it("rejects files with mistakes, saying where", () => {
     const good = labelIt(fixture());
     const broken = (edit: (fx: EvalFixture) => void) => {

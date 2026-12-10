@@ -108,6 +108,7 @@ export function levelFrame(f: PoseFrame, rollDeg: number): PoseFrame {
     ...f,
     image: f.image.map((l) => ({ ...l, ...levelPoint(l, rollDeg, f.aspect) })),
     world: f.world.map((l) => ({ ...l, x: l.x * c - l.y * s, y: l.x * s + l.y * c })),
+    ...(f.chin ? { chin: { ...f.chin, ...levelPoint(f.chin, rollDeg, f.aspect) } } : {}),
   };
 }
 
