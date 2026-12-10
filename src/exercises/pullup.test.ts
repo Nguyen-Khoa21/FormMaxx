@@ -233,6 +233,17 @@ describe("PullupAnalyzer", () => {
     }
   });
 
+  it("a 3D body model that reads straight arms: a set that never straightens fails lockout", () => {
+    // SAM 3D Body reads real dead hangs at 167–171°: arms never past ~130° are the athlete's, not the model's.
+    const frames = path([130, 45, 128, 45, 130, 45, 130]).map((elbow, i) => pullupFrame({ elbow }, i * 33));
+    const lockouts = (readsStraightArms: boolean) =>
+      analyzeClip(new PullupAnalyzer(), frames, undefined, { readsStraightArms }).history.map(
+        (rep) => rep.verdicts.find((x) => x.fault.id === PULLUP_FAULTS.noLockout.id)?.status,
+      );
+    expect(lockouts(true).filter((s) => s === "fail").length).toBeGreaterThanOrEqual(2);
+    expect(lockouts(false)).not.toContain("fail"); // MediaPipe-like: excused as "can't tell"
+  });
+
   it("still fails lockout when the set started from a straight hang but reps turn around bent", () => {
     // Untitled.mp4 per SAM 3D Body: dead hang at the start, ~140° between reps and at the end.
     const elbows = [...hang(10), ...path([175, 45, 140, 45, 140]), ...Array<number>(30).fill(140)]; // then holds the bent hang

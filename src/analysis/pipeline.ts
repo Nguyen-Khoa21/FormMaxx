@@ -2,6 +2,7 @@ import { EXERCISES, type ExerciseId, type ExerciseOptions } from "../exercises";
 import { analyzeClip, type ClipAnalysis } from "../exercises/analyzeClip";
 import type { PoseClip } from "../pose/extractSequence";
 import { alignToSubject } from "../pose/alignImported";
+import { isBodyModel } from "../pose/importClip";
 import { selectSubject, type SubjectPick, type TrackedClip } from "../pose/selectSubject";
 
 /**
@@ -49,6 +50,6 @@ export function analyzeTracked(
       flags: tracked.occluded,
       timeOf: (i) => (i + 0.5) * clip.frameDurationMs, // frame centres, same clock as the poses
     },
-    { background: clip.background ?? browser?.background ?? null },
+    { background: clip.background ?? browser?.background ?? null, readsStraightArms: isBodyModel(clip.engine) },
   );
 }

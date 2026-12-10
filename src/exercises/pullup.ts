@@ -259,6 +259,8 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
   private hangHeadMin = Infinity;
   /** Straightest elbow seen while hanging anywhere in the set — what this camera + pose model can show as "straight". */
   private bestHang: SustainedMax;
+  /** The pose model reads straight arms as straight (prepare, from the clip's engine). */
+  private readsStraightArms = false;
   private flash: { faults: ActiveFault[]; until: number } | null = null;
   /** Set by prepare() (offline): view, side facing the camera, camera roll and frame rate of the clip. */
   private ctx: ClipContext | null = null;
@@ -279,6 +281,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
 
   prepare(frames: ReadonlyArray<PoseFrame | null>, scene: ClipScene = {}): ClipContext {
     const minVis = this.common.minVisibility;
+    this.readsStraightArms = !!scene.readsStraightArms;
     this.ctx = baseContext(frames, {
       frontMaxYaw: this.cfg.frontMaxYaw,
       sideMinYaw: this.cfg.sideMinYaw,
@@ -342,9 +345,11 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
    * If even the straightest hang of the whole set does not read as locked out,
    * this camera angle + pose model cannot show straight arms (MediaPipe often
    * tops out near 150° on a real dead hang): a "not locked out" there is not
-   * evidence, so it becomes "uncertain".
+   * evidence, so it becomes "uncertain". Not with a model that does read straight
+   * arms (SAM 3D Body): there the set never straightening is the athlete's doing.
    */
   private excuseUnreachableLockout(): void {
+    if (this.readsStraightArms) return;
     const c = this.cfg;
     const best = this.bestHang.value;
     if (!Number.isFinite(best)) return;
@@ -379,6 +384,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     this.bar = null;
     this.minFrames = this.common.faultMinFrames;
     this.bestHang = new SustainedMax(this.minFrames);
+    this.readsStraightArms = false;
     this.tracker = new FaultTracker(this.minFrames);
     this.rep = this.newRep(0);
     this.viewTracker.reset();

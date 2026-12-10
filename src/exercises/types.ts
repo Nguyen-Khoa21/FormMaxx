@@ -108,6 +108,12 @@ export interface ClipContext {
 export interface ClipScene {
   /** Per-pixel median of frames spread over the clip: what stays still (scene/bar.ts). */
   background?: GrayImage | null;
+  /**
+   * The pose model reads a straight arm as straight: SAM 3D Body fits a whole body
+   * (real dead hangs read 167–171°). MediaPipe tops out near 150° on a real dead
+   * hang, so with it a set that never reads straight may still have been.
+   */
+  readsStraightArms?: boolean;
 }
 
 export interface ExerciseAnalyzer {

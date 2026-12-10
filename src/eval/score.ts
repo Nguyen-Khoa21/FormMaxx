@@ -1,7 +1,7 @@
 import { analyzeClip } from "../exercises/analyzeClip";
 import { EXERCISES, type ExerciseId } from "../exercises";
 import type { ClipScene, FaultVerdict, RepRecord, VerdictStatus } from "../exercises/types";
-import { parsePoseFile } from "../pose/importClip";
+import { isBodyModel, parsePoseFile } from "../pose/importClip";
 import { selectSubject } from "../pose/selectSubject";
 
 /**
@@ -75,7 +75,7 @@ export function scoreClip(
     EXERCISES[clip.exercise].create(options),
     tracked.subject,
     { flags: tracked.occluded, timeOf: (i) => (i + 0.5) * pose.frameDurationMs },
-    scene,
+    { ...scene, readsStraightArms: isBodyModel(pose.engine) },
   );
   const history = [...analysis.history].sort((a, b) => a.startMs - b.startMs);
   const outcomes: RepOutcome[] = [];

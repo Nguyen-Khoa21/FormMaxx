@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { analyzeClip } from "../exercises/analyzeClip";
 import { SquatAnalyzer } from "../exercises/squat";
 import { path, squatFrame } from "../test/synth";
-import { IMPORT_FORMAT, mismatchWarnings, parsePoseFile } from "./importClip";
+import { IMPORT_FORMAT, isBodyModel, mismatchWarnings, parsePoseFile } from "./importClip";
 import type { PoseFrame } from "./types";
 
 const toRows = (f: PoseFrame) => ({
@@ -57,6 +57,12 @@ describe("parsePoseFile", () => {
     const long = parsePoseFile(file([{ i: 0, ...a }, { i: 20, ...b }], { frameCount: 21 }));
     expect(long.candidates[5][0].world[25].y).toBeCloseTo(a.world[25][1]); // nearest
     expect(long.candidates[15][0].world[25].y).toBeCloseTo(b.world[25][1]);
+  });
+
+  it("tells a 3D body model from MediaPipe by the engine name", () => {
+    expect(isBodyModel("SAM 3D Body")).toBe(true);
+    expect(isBodyModel("MediaPipe Heavy (Python)")).toBe(false);
+    expect(isBodyModel("MediaPipe Pose (lite)")).toBe(false);
   });
 
   it("rejects files that are not exported poses", () => {
