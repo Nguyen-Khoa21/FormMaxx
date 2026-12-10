@@ -233,10 +233,10 @@ export const PULLUP_CONFIG = {
   /** Wrists are often hidden by the bar: below this mean visibility the lockout is "uncertain". */
   lockoutMinWristVisibility: 0.7,
 
-  /** Hip horizontal travel during a rep, in torso lengths, above which = swinging. Side view. */
+  /** Hip fore-aft travel during a rep, in torso lengths, above which = swinging. Side view, or any view with a 3D body model. */
   maxHipSwing: 0.5,
   swingBand: 0.1,
-  /** Hip angle (shoulder–hip–knee) below this = knees driven up (kipping). Side view. */
+  /** Hip angle (shoulder–hip–knee) below this = knees driven up (kipping). Side view, or any view with a 3D body model. */
   minHipAngle: 140,
   kipBand: 8,
   /** L/R elbow angle difference that counts as uneven pulling. Front/back view. */

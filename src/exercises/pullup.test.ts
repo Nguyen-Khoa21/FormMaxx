@@ -189,6 +189,55 @@ describe("PullupAnalyzer", () => {
     expect(status(result, PULLUP_FAULTS.swing.id)).toBe("not_applicable");
   });
 
+  describe("3D body model: kip and swing judged from any camera angle", () => {
+    // SAM 3D Body has real depth: knees driven up or hips swinging fore-aft show from the front or behind too.
+    const clip = (pose: (elbow: number, i: number) => Omit<PullupPose, "elbow">, bodyModel = true) =>
+      analyzeClip(
+        new PullupAnalyzer(),
+        [...hang(), ...path([175, 45, 175]), ...hang()].map((elbow, i) => pullupFrame({ elbow, ...pose(elbow, i) }, i * 33)),
+        undefined,
+        { bodyModel },
+      );
+    const verdict = (r: { history: AnalysisResult["history"] }, id: string) => r.history[0]?.verdicts.find((v) => v.fault.id === id);
+
+    it("front view: knees driven up fail kip", () => {
+      const res = clip((e) => ({ kneeRaise: e < 120 ? 60 : 0 }));
+      expect(res.context.view).toBe("front");
+      expect(verdict(res, PULLUP_FAULTS.kip.id)?.status).toBe("fail");
+    });
+
+    it("front view: hips swinging fore and aft fail swing; a still body passes both", () => {
+      const swung = clip((_e, i) => ({ hipZ: Math.sin(i / 2) * 0.25 }));
+      expect(verdict(swung, PULLUP_FAULTS.swing.id)?.status).toBe("fail");
+      const still = clip(() => ({}));
+      expect(verdict(still, PULLUP_FAULTS.swing.id)?.status).toBe("pass");
+      expect(verdict(still, PULLUP_FAULTS.kip.id)?.status).toBe("pass");
+    });
+
+    it("seen from behind too", () => {
+      const res = clip((e) => ({ yaw: 180, kneeRaise: e < 120 ? 60 : 0 }));
+      expect(verdict(res, PULLUP_FAULTS.kip.id)?.status).toBe("fail");
+    });
+
+    it("swing is uncertain, not a pass, when the arms were hardly seen during the rep", () => {
+      // From behind the arms are hidden for most of the pull: no hands to measure the hips against.
+      const frames = [...hang(), ...path([175, 45, 175]), ...hang()].map((elbow, i) => {
+        const f = pullupFrame({ elbow }, i * 33);
+        if (elbow < 170) for (const k of [13, 14, 15, 16]) f.image[k] = { ...f.image[k], visibility: 0.02 };
+        return f;
+      });
+      const res = analyzeClip(new PullupAnalyzer(), frames, undefined, { bodyModel: true });
+      expect(res.reps).toBe(1);
+      expect(verdict(res, PULLUP_FAULTS.swing.id)?.status).toBe("uncertain");
+    });
+
+    it("without a body model (MediaPipe) the front view still leaves them unjudged", () => {
+      const res = clip((e) => ({ kneeRaise: e < 120 ? 60 : 0 }), false);
+      expect(verdict(res, PULLUP_FAULTS.kip.id)?.reason).toBe("wrong_view");
+      expect(verdict(res, PULLUP_FAULTS.swing.id)?.reason).toBe("wrong_view");
+    });
+  });
+
   it("front view does not judge kip or swing (wrong camera angle)", () => {
     const { result } = run(path([175, 45, 175]), (e) => ({ kneeRaise: e < 120 ? 60 : 0 }));
     expect(result.view).toBe("front");
@@ -236,8 +285,8 @@ describe("PullupAnalyzer", () => {
   it("a 3D body model that reads straight arms: a set that never straightens fails lockout", () => {
     // SAM 3D Body reads real dead hangs at 167–171°: arms never past ~130° are the athlete's, not the model's.
     const frames = path([130, 45, 128, 45, 130, 45, 130]).map((elbow, i) => pullupFrame({ elbow }, i * 33));
-    const lockouts = (readsStraightArms: boolean) =>
-      analyzeClip(new PullupAnalyzer(), frames, undefined, { readsStraightArms }).history.map(
+    const lockouts = (bodyModel: boolean) =>
+      analyzeClip(new PullupAnalyzer(), frames, undefined, { bodyModel }).history.map(
         (rep) => rep.verdicts.find((x) => x.fault.id === PULLUP_FAULTS.noLockout.id)?.status,
       );
     expect(lockouts(true).filter((s) => s === "fail").length).toBeGreaterThanOrEqual(2);

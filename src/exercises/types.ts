@@ -109,11 +109,13 @@ export interface ClipScene {
   /** Per-pixel median of frames spread over the clip: what stays still (scene/bar.ts). */
   background?: GrayImage | null;
   /**
-   * The pose model reads a straight arm as straight: SAM 3D Body fits a whole body
-   * (real dead hangs read 167–171°). MediaPipe tops out near 150° on a real dead
-   * hang, so with it a set that never reads straight may still have been.
+   * Poses from a fitted 3D body model (SAM 3D Body), not MediaPipe's landmarks:
+   * - a straight arm reads straight (real dead hangs: 167–171°); MediaPipe tops out
+   *   near 150°, so with it a set that never reads straight may still have been;
+   * - depth is real, so fore-aft checks (pull-up kip and swing) work from any
+   *   camera angle, not only side-on.
    */
-  readsStraightArms?: boolean;
+  bodyModel?: boolean;
 }
 
 export interface ExerciseAnalyzer {

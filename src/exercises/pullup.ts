@@ -113,6 +113,25 @@ export function chinY(
   return null;
 }
 
+/**
+ * How far the hips are ahead of the hands, along the body's facing direction
+ * (horizontal, across the shoulders), in torso lengths — world (3D) landmarks.
+ * Its range over a rep is the fore-aft swing, seen from any camera angle.
+ */
+function hipsAheadOfHands(w: Landmark[]): number {
+  const ls = w[LM.LEFT_SHOULDER];
+  const rs = w[LM.RIGHT_SHOULDER];
+  const ax = ls.x - rs.x;
+  const az = ls.z - rs.z;
+  const n = Math.hypot(ax, az);
+  const hip = midpoint(w[LM.LEFT_HIP], w[LM.RIGHT_HIP]);
+  const hands = midpoint(w[LM.LEFT_WRIST], w[LM.RIGHT_WRIST]);
+  const sh = midpoint(ls, rs);
+  const torso = Math.hypot(sh.x - hip.x, sh.y - hip.y, sh.z - hip.z);
+  if (n < 1e-6 || torso < 1e-6) return NaN;
+  return ((hip.x - hands.x) * (-az / n) + (hip.z - hands.z) * (ax / n)) / torso;
+}
+
 /** Top of the head region (image y): nose, else ears, else eyes. Hands above it = hanging from something overhead. */
 function headY(im: Landmark[], minVis: number): number {
   const groups: number[][] = [[LM.NOSE], [LM.LEFT_EAR, LM.RIGHT_EAR], [LM.LEFT_EYE, LM.RIGHT_EYE]];
@@ -193,6 +212,11 @@ class RepStats {
   hipXMax = -Infinity;
   /** Hip horizontal travel so far, in torso lengths. */
   hipSwing = 0;
+  /** Hips ahead of the hands (3D, torso lengths): least and most so far (body models). */
+  foreAftMin = Infinity;
+  foreAftMax = -Infinity;
+  /** Frames those were measured on (both arms seen while hanging). */
+  foreAftFrames = 0;
   /** (barY − chinY): > 0 = chin above the bar. */
   chinAboveBar: SustainedMax;
   /** Negated hip angle, so the sustained max is the sustained minimum hip angle. */
@@ -259,8 +283,8 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
   private hangHeadMin = Infinity;
   /** Straightest elbow seen while hanging anywhere in the set — what this camera + pose model can show as "straight". */
   private bestHang: SustainedMax;
-  /** The pose model reads straight arms as straight (prepare, from the clip's engine). */
-  private readsStraightArms = false;
+  /** Poses from a fitted 3D body model (prepare, from the clip's engine): straight arms read straight, depth is real. */
+  private bodyModel = false;
   private flash: { faults: ActiveFault[]; until: number } | null = null;
   /** Set by prepare() (offline): view, side facing the camera, camera roll and frame rate of the clip. */
   private ctx: ClipContext | null = null;
@@ -281,7 +305,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
 
   prepare(frames: ReadonlyArray<PoseFrame | null>, scene: ClipScene = {}): ClipContext {
     const minVis = this.common.minVisibility;
-    this.readsStraightArms = !!scene.readsStraightArms;
+    this.bodyModel = !!scene.bodyModel;
     this.ctx = baseContext(frames, {
       frontMaxYaw: this.cfg.frontMaxYaw,
       sideMinYaw: this.cfg.sideMinYaw,
@@ -349,7 +373,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
    * arms (SAM 3D Body): there the set never straightening is the athlete's doing.
    */
   private excuseUnreachableLockout(): void {
-    if (this.readsStraightArms) return;
+    if (this.bodyModel) return;
     const c = this.cfg;
     const best = this.bestHang.value;
     if (!Number.isFinite(best)) return;
@@ -384,7 +408,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     this.bar = null;
     this.minFrames = this.common.faultMinFrames;
     this.bestHang = new SustainedMax(this.minFrames);
-    this.readsStraightArms = false;
+    this.bodyModel = false;
     this.tracker = new FaultTracker(this.minFrames);
     this.rep = this.newRep(0);
     this.viewTracker.reset();
@@ -691,7 +715,19 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
       r.frames++;
       if (preciseChin(chin.source)) r.preciseChinFrames++;
     }
-    const hipSwing = torsoLenI > 0 && r.hipXMax > r.hipXMin ? (r.hipXMax - r.hipXMin) / torsoLenI : 0;
+    // Swing: how far the hips travel fore and aft. Side-on it shows in the picture; a 3D body model
+    // has the depth, so from any angle: the hips' travel ahead of / behind the hands, while hanging.
+    if (inRep && this.bodyModel && leftOk && rightOk && hanging && handsOnBar) {
+      const s = hipsAheadOfHands(w);
+      if (Number.isFinite(s)) {
+        r.foreAftMin = Math.min(r.foreAftMin, s);
+        r.foreAftMax = Math.max(r.foreAftMax, s);
+        r.foreAftFrames++;
+      }
+    }
+    const hipSwing = this.bodyModel
+      ? r.foreAftMax > r.foreAftMin ? r.foreAftMax - r.foreAftMin : 0
+      : torsoLenI > 0 && r.hipXMax > r.hipXMin ? (r.hipXMax - r.hipXMin) / torsoLenI : 0;
     if (inRep) r.hipSwing = hipSwing;
 
     if (this.phase === "HANG" && this.pending) {
@@ -705,11 +741,13 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     const c = this.cfg;
     const strict = c.mode === "strict";
     const detected: ActiveFault[] = [];
+    // Fore-aft checks (kip, swing): side-on, or from any angle with a 3D body model.
+    const sagittal = view === "side" || this.bodyModel;
     if (inRep) {
-      if (strict && view === "side" && hipSwing > c.maxHipSwing + c.swingBand) {
+      if (strict && sagittal && hipSwing > c.maxHipSwing + c.swingBand) {
         detected.push(fault(PULLUP_FAULTS.swing, [LM.LEFT_HIP, LM.RIGHT_HIP]));
       }
-      if (strict && view === "side" && hipAngle < c.minHipAngle - c.kipBand) {
+      if (strict && sagittal && hipAngle < c.minHipAngle - c.kipBand) {
         detected.push(fault(PULLUP_FAULTS.kip, [LM.LEFT_HIP, LM.RIGHT_HIP, LM.LEFT_KNEE, LM.RIGHT_KNEE]));
       }
       if (view === "front" && leftOk && rightOk && elbow < 150 && Math.abs(elbowL - elbowR) > c.asymmetryDeg + c.asymmetryBand) {
@@ -774,12 +812,17 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     if (this.topHidden()) chin = hiddenTurnVerdict(chin);
 
     const momentum = (def: FaultDef, measured: () => FaultVerdict) =>
-      !strict ? notApplicable(def, "mode_disabled") : view !== "side" ? notApplicable(def, "wrong_view") : measured();
+      !strict ? notApplicable(def, "mode_disabled") : view !== "side" && !this.bodyModel ? notApplicable(def, "wrong_view") : measured();
 
     return [
       chin,
       momentum(F.kip, () => judge(F.kip, -r.negHipAngle.value, c.minHipAngle, c.kipBand, false)),
-      momentum(F.swing, () => judge(F.swing, hipSwing, c.maxHipSwing, c.swingBand, true)),
+      momentum(F.swing, () =>
+        // A 3D swing needs the hands: too few frames with both arms seen (hidden from behind) is no measurement.
+        this.bodyModel && r.foreAftFrames < this.minFrames
+          ? uncertain(F.swing, "low_quality")
+          : judge(F.swing, hipSwing, c.maxHipSwing, c.swingBand, true),
+      ),
       view === "front"
         ? judge(F.asymmetry, r.elbowDiff.value, c.asymmetryDeg, c.asymmetryBand, true)
         : notApplicable(F.asymmetry, "wrong_view"),

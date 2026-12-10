@@ -50,6 +50,6 @@ export function analyzeTracked(
       flags: tracked.occluded,
       timeOf: (i) => (i + 0.5) * clip.frameDurationMs, // frame centres, same clock as the poses
     },
-    { background: clip.background ?? browser?.background ?? null, readsStraightArms: isBodyModel(clip.engine) },
+    { background: clip.background ?? browser?.background ?? null, bodyModel: isBodyModel(clip.engine) },
   );
 }

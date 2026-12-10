@@ -75,7 +75,7 @@ export function scoreClip(
     EXERCISES[clip.exercise].create(options),
     tracked.subject,
     { flags: tracked.occluded, timeOf: (i) => (i + 0.5) * pose.frameDurationMs },
-    { ...scene, readsStraightArms: isBodyModel(pose.engine) },
+    { ...scene, bodyModel: isBodyModel(pose.engine) },
   );
   const history = [...analysis.history].sort((a, b) => a.startMs - b.startMs);
   const outcomes: RepOutcome[] = [];
