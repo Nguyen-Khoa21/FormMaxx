@@ -114,6 +114,8 @@ export interface PullupPose {
   wristVis?: number; // wrist visibility (the bar often hides the hands)
   /** No mouth points, like SAM 3D Body exports (chin falls back to the ears). */
   noMouth?: boolean;
+  /** The pose model gives the chin (SAM 3D Body exports): `frame.chin` at the true chin. */
+  modelChin?: boolean;
   /** Knuckle points not seen (bar guessed from wrists + forearm). */
   noKnuckles?: boolean;
 }
@@ -155,13 +157,21 @@ export function pullupFrame(p: PullupPose, t: number): PoseFrame {
   pts[LM.MOUTH_RIGHT] = [-0.025, shY - 0.17, -0.08];
   pts[LM.LEFT_EAR] = [0.075, shY - 0.22, 0];
   pts[LM.RIGHT_EAR] = [-0.075, shY - 0.22, 0];
+  const CHIN = -1; // not a landmark: kept with them so it turns with the head
+  pts[CHIN] = [0, shY - 0.125, -0.08];
   // Side view: forward (−z) now points along +x in the image.
   if (p.yaw !== undefined) turn(pts, p.yaw);
   else if (p.view === "side") turn(pts, 90);
   const vis: Partial<Record<number, number>> = p.wristVis === undefined ? {} : { [LM.LEFT_WRIST]: p.wristVis, [LM.RIGHT_WRIST]: p.wristVis };
   if (p.noMouth) vis[LM.MOUTH_LEFT] = vis[LM.MOUTH_RIGHT] = 0;
   if (p.noKnuckles) for (const i of [LM.LEFT_INDEX, LM.RIGHT_INDEX, LM.LEFT_PINKY, LM.RIGHT_PINKY]) vis[i] = 0.1;
-  return buildFrame(pts, t, { cx: 0.5, cy: 0.5, scale: 0.4 }, vis);
+  const proj = { cx: 0.5, cy: 0.5, scale: 0.4 };
+  const frame = buildFrame(pts, t, proj, vis);
+  if (p.modelChin) {
+    const [x, y, z] = pts[CHIN]!;
+    frame.chin = { x: proj.cx + x * proj.scale, y: proj.cy + y * proj.scale, z, visibility: 0.99 };
+  }
+  return frame;
 }
 
 /** Linear ramp of values from a to b (inclusive) with roughly `step` spacing. */

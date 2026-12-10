@@ -4,6 +4,7 @@ import type { PullupConfig } from "./config";
 import { analyzeClip } from "./analyzeClip";
 import { PULLUP_FAULTS, PullupAnalyzer } from "./pullup";
 import type { AnalysisResult, VerdictStatus } from "./types";
+import type { PoseFrame } from "../pose/types";
 
 function run(elbows: number[], extra: (elbow: number, i: number) => Omit<PullupPose, "elbow"> = () => ({}), cfg: Partial<PullupConfig> = {}) {
   const a = new PullupAnalyzer(cfg);
@@ -339,6 +340,60 @@ describe("PullupAnalyzer", () => {
     expect(result.phase).toBe("HANG");
     expect(result.reps).toBe(0);
     expect(result.partialReps).toBe(0);
+  });
+
+  describe("filmed from behind: the arms hidden near the top", () => {
+    // From behind, the head and back hide both arms near the top; the pose model calls them hidden.
+    const armsHidden = (f: PoseFrame) => {
+      for (const i of [13, 14, 15, 16]) f.image[i] = { ...f.image[i], visibility: 0.02 };
+      return f;
+    };
+    const hideTop = (elbows: number[], below = 110) =>
+      elbows.map((elbow, i) => {
+        const f = pullupFrame({ elbow }, i * 33);
+        return elbow < below ? armsHidden(f) : f;
+      });
+    const chinOf = (r: { history: AnalysisResult["history"] }, rep = 0) => r.history[rep]?.verdicts.find((v) => v.fault.id === PULLUP_FAULTS.chinNotOver.id);
+
+    it("the chin over the bar still counts the rep and is judged", () => {
+      const res = analyzeClip(new PullupAnalyzer(), hideTop([...hang(), ...path([175, 30, 175]), ...hang()]));
+      expect(res.reps).toBe(1);
+      expect(res.partialReps).toBe(0);
+      expect(chinOf(res)?.status).toBe("pass");
+      expect(res.perFrame.some((r) => r.debug.armsHidden)).toBe(true);
+    });
+
+    it("a chin that stays below the bar is still a partial rep", () => {
+      const res = analyzeClip(new PullupAnalyzer(), hideTop([...hang(), ...path([175, 85, 175]), ...hang()], 120));
+      expect(res.reps).toBe(0);
+      expect(res.partialReps).toBe(1);
+      expect(chinOf(res)?.status).toBe("fail");
+    });
+
+    it("reps that turn around before the arms straighten are each counted", () => {
+      // Never back to a dead hang: the arms show only around 130°, the head starts each new pull.
+      const res = analyzeClip(new PullupAnalyzer(), hideTop([...hang(), ...path([175, 30, 130, 30, 130, 30, 175]), ...hang()]));
+      expect(res.reps).toBe(3);
+      expect(res.partialReps).toBe(0);
+    });
+
+    it("letting go with the hands out of view adds no rep", () => {
+      const frames = [...hang(), ...path([175, 30, 175]), ...hang()].map((elbow, i) => pullupFrame({ elbow }, i * 33));
+      const t0 = frames.length;
+      // Dropped to the floor (whole body 0.3 lower in the picture, arms not seen), then the head comes back up to hang height...
+      for (let k = 0; k < 40; k++) {
+        const f = armsHidden(pullupFrame({ elbow: 175 }, (t0 + k) * 33));
+        const drop = k < 20 ? 0.3 : 0;
+        f.image = f.image.map((l) => ({ ...l, y: l.y + drop }));
+        frames.push(f);
+      }
+      // ...and hangs again, the arms wobbling a little: no pull.
+      const t1 = frames.length;
+      [...path([175, 160, 175]), ...hang()].forEach((elbow, k) => frames.push(pullupFrame({ elbow }, (t1 + k) * 33)));
+      const res = analyzeClip(new PullupAnalyzer(), frames);
+      expect(res.reps).toBe(1);
+      expect(res.partialReps).toBe(0);
+    });
   });
 
   describe("someone passes in front during a rep", () => {

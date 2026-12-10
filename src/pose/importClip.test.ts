@@ -40,6 +40,17 @@ describe("parsePoseFile", () => {
     expect(clip.candidates[2][0].world[k].y).toBeCloseTo(b.world[k][1]);
   });
 
+  it("reads the model's chin when the file has one, and interpolates it", () => {
+    const clip = parsePoseFile(
+      file([{ i: 0, ...pose, chin: [0.5, 0.3, -0.1, 0.9] }, { i: 2, ...pose, chin: [0.5, 0.4, -0.1, 0.8] }, { i: 4, ...pose }], { frameCount: 5 }),
+    );
+    expect(clip.candidates[0][0].chin).toEqual({ x: 0.5, y: 0.3, z: -0.1, visibility: 0.9 });
+    expect(clip.candidates[1][0].chin!.y).toBeCloseTo(0.35);
+    expect(clip.candidates[1][0].chin!.visibility).toBeCloseTo(0.8);
+    expect(clip.candidates[3][0].chin).toBeUndefined(); // one side has none: no guess
+    expect(clip.candidates[4][0].chin).toBeUndefined();
+  });
+
   it("does not interpolate across long gaps or frames without a pose", () => {
     const a = toRows(squatFrame({ knee: 170 }, 0));
     const b = toRows(squatFrame({ knee: 90 }, 0));

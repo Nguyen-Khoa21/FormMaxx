@@ -73,10 +73,16 @@ const FLASH_MS = 1500;
 
 const armIdx = (s: Side) => [SIDE[s].shoulder, SIDE[s].elbow, SIDE[s].wrist];
 
+/** Where the chin estimate came from. "model" and "mouth" are precise; ears and nose are a rough proxy. */
+export type ChinSource = "model" | "mouth" | "ears" | "nose";
+export const preciseChin = (s: ChinSource) => s === "model" || s === "mouth";
+
 type HeadCfg = Pick<PullupConfig, "chinFromMouth" | "chinBelowEarTorso" | "chinBelowNoseTorso">;
 
 /**
- * Estimate chin height (image y, y-down). With a visible face the chin sits
+ * Estimate chin height (image y, y-down). A chin given by the pose model (SAM 3D
+ * Body: placed from the whole head, within a few mm, from the front or behind)
+ * is used as is. Otherwise, with a visible face the chin sits
  * about 1.5 nose→mouth distances below the mouth. Without a mouth (seen from
  * behind; SAM 3D Body has no mouth points) it is a fixed share of the torso
  * below the ears or the nose — a rough proxy (verdicts get a wider band).
@@ -89,7 +95,9 @@ export function chinY(
   cfg: HeadCfg,
   torso: number,
   shoulderY: number,
-): { x: number; y: number; source: "mouth" | "ears" | "nose" } | null {
+  model?: Landmark,
+): { x: number; y: number; source: ChinSource } | null {
+  if (model && isVisible(model, minVis)) return { x: model.x, y: model.y, source: "model" };
   const noseOk = isVisible(im[LM.NOSE], minVis);
   const mouthOk = isVisible(im[LM.MOUTH_LEFT], minVis) && isVisible(im[LM.MOUTH_RIGHT], minVis);
   if (mouthOk && noseOk) {
@@ -191,7 +199,7 @@ class RepStats {
   negHipAngle: SustainedMax;
   elbowDiff: SustainedMax;
   frames = 0;
-  mouthFrames = 0;
+  preciseChinFrames = 0;
   /** Head height above the hands (torso lengths) when the pull started, and the highest since. */
   headFrom = NaN;
   headMax = -Infinity;
@@ -245,6 +253,10 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
   private barRef: number | null = null;
   /** Lowest head height (chin above the hands, in torso lengths) since the last pull started, and when. */
   private headLow = { h: Infinity, t: 0 };
+  /** Torso length in the image (units of height) last seen with the arms: scales head heights while the arms are hidden. */
+  private torsoRef = NaN;
+  /** Lowest head height seen hanging from the bar with the arms in view (torso lengths): below it, the athlete is off the bar. */
+  private hangHeadMin = Infinity;
   /** Straightest elbow seen while hanging anywhere in the set — what this camera + pose model can show as "straight". */
   private bestHang: SustainedMax;
   private flash: { faults: ActiveFault[]; until: number } | null = null;
@@ -361,6 +373,8 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     this.offBarFrames = 0;
     this.barRef = null;
     this.headLow = { h: Infinity, t: 0 };
+    this.torsoRef = NaN;
+    this.hangHeadMin = Infinity;
     this.ctx = null;
     this.bar = null;
     this.minFrames = this.common.faultMinFrames;
@@ -373,6 +387,104 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
 
   private newRep(t: number) {
     return new RepStats(t, this.minFrames);
+  }
+
+  /** A pull starts at `startAt`; `headNow`: head height now, if the lowest one is unknown. */
+  private beginRep(startAt: number, headNow: number) {
+    const headFrom = Number.isFinite(this.headLow.h) ? this.headLow.h : headNow;
+    this.headLow = { h: Infinity, t: 0 };
+    this.rep = this.newRep(startAt);
+    this.rep.headFrom = headFrom;
+    this.turn.newRep();
+    this.phase = "PULL";
+  }
+
+  /**
+   * A frame with the head seen but neither arm: filmed from behind, the head and
+   * back hide the arms near the top of every rep, and the pose model rightly
+   * calls them hidden. Once the athlete is on a known bar (found in the picture,
+   * or where the hands hung), the chin still shows whether the top was reached,
+   * and the head when the next pull starts — so the rep is counted and its chin
+   * judged. Only the arm checks (elbows, lockout, asymmetry) wait for the arms.
+   * null: not on a known bar yet, or no body scale; the frame is skipped.
+   */
+  private headOnlyUpdate(chin: { x: number; y: number; source: ChinSource }, t: number): AnalysisResult | null {
+    if (this.phase === "SETUP" || this.barRef === null || !(this.torsoRef > 0)) return null;
+    const c = this.cfg;
+    const chinAboveBar = (this.bar ? barYAt(this.bar, chin.x) : this.barRef) - chin.y;
+    const chinBand = c.chinBand * (preciseChin(chin.source) ? 1 : c.roughChinBand);
+    const chinReached = chinAboveBar > c.chinOverBarMargin - chinBand;
+    const headH = (this.barRef - chin.y) / this.torsoRef;
+    // Head well below where it hung: let go of the bar (hands down, out of view), not hanging.
+    if (!(headH >= this.hangHeadMin - c.headOnlyBelowHang)) return null;
+    if ((this.phase === "HANG" || this.phase === "LOWER") && headH < this.headLow.h) this.headLow = { h: headH, t };
+    // Risen from its lowest point, counted from no lower than the dead hang (a stray low reading is not where a pull starts).
+    const headFrom = Math.max(this.headLow.h, this.hangHeadMin);
+    const headRose = Number.isFinite(headFrom) && headH - headFrom >= c.pullStartRise;
+    const view = this.ctx ? this.ctx.view : this.lastView;
+    this.turn.see(t);
+    this.lastT = t;
+
+    let finished: RepRecord | null = null;
+    let lockoutResolved: FaultVerdict | null = null;
+    switch (this.phase) {
+      case "HANG":
+        if (headRose) {
+          lockoutResolved = this.resolveLockout();
+          this.beginRep(this.headLow.t, headH);
+        }
+        break;
+      case "PULL":
+        if (chinReached) {
+          this.rep.reachedTop = true;
+          this.phase = "TOP";
+        }
+        break;
+      case "TOP":
+        if (!chinReached) {
+          this.phase = "LOWER";
+          this.rep.maxElbowAt = t;
+        }
+        break;
+      case "LOWER":
+        // The head rose again before the arms showed: the next pull began without a dead hang in view.
+        if (headRose) {
+          const lockout =
+            this.rep.maxElbowInLower > 0
+              ? judge(PULLUP_FAULTS.noLockout, 180 - this.rep.maxElbowInLower, c.lockoutElbowFlexion, c.lockoutBand, true)
+              : uncertain(PULLUP_FAULTS.noLockout, "occluded");
+          const startAt = this.headLow.t;
+          finished = this.finishRep(startAt, view, lockout);
+          this.beginRep(startAt, headH);
+        }
+        break;
+    }
+
+    const inRep = this.phase === "PULL" || this.phase === "TOP" || this.phase === "LOWER";
+    if (inRep) {
+      const r = this.rep;
+      r.chinAboveBar.push(chinAboveBar);
+      if (headH > r.headMax) r.headMax = headH;
+      r.frames++;
+      if (preciseChin(chin.source)) r.preciseChinFrames++;
+    }
+    this.tracker.clearLive();
+    const flashNow: ActiveFault[] = [];
+    if (finished) flashNow.push(...finished.faults.map((f) => fault(f, [LM.LEFT_ELBOW, LM.RIGHT_ELBOW])));
+    if (lockoutResolved?.status === "fail") flashNow.push(fault(lockoutResolved.fault, [LM.LEFT_ELBOW, LM.RIGHT_ELBOW]));
+    if (flashNow.length) this.flash = { faults: flashNow, until: t + FLASH_MS };
+    return this.snapshot({
+      view,
+      liveFaults: this.flash && t <= this.flash.until ? this.flash.faults : [],
+      debug: {
+        armsHidden: true,
+        chinReached,
+        chinSource: chin.source,
+        barSource: this.bar ? "image" : "hands",
+        "chinY - barY": round(-chinAboveBar, 3),
+        reachedTop: this.rep.reachedTop,
+      },
+    });
   }
 
   private snapshot(partial: Partial<AnalysisResult>): AnalysisResult {
@@ -409,9 +521,11 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     const hipMidI = midpoint(im[LM.LEFT_HIP], im[LM.RIGHT_HIP]);
     const shoulderMidI = midpoint(im[LM.LEFT_SHOULDER], im[LM.RIGHT_SHOULDER]);
     const torsoLenI = imageDistance(shoulderMidI, hipMidI, aspect);
-    const chin = chinY(im, minVis, this.cfg, hipsOk ? torsoLenI : NaN, shoulderMidI.y);
+    const chin = chinY(im, minVis, this.cfg, hipsOk ? torsoLenI : NaN, shoulderMidI.y, frame.chin);
 
     if ((!leftOk && !rightOk) || !chin) {
+      const headOnly = chin ? this.headOnlyUpdate(chin, t) : null;
+      if (headOnly) return headOnly;
       this.tracker.clearLive();
       return this.snapshot({
         tracking: false,
@@ -444,6 +558,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     const offBar = hipYs.length > 0 && barY > shoulderY + 0.5 * (hipYs.reduce((sum, i) => sum + im[i].y, 0) / hipYs.length - shoulderY);
     this.offBarFrames = offBar ? this.offBarFrames + 1 : 0;
     const torsoLenY = hipYs.length ? Math.abs(hipYs.reduce((sum, i) => sum + im[i].y, 0) / hipYs.length - shoulderY) : NaN;
+    if (torsoLenY > 1e-6) this.torsoRef = torsoLenY;
     // Hands still where they hung (the bar). Updated slowly while on it, so a handheld camera may drift.
     const handsOnBar = this.barRef === null || !(torsoLenY > 1e-6) || barY - this.barRef < this.cfg.handsOffBarDrop * torsoLenY;
     if (hanging && handsOnBar) this.barRef = this.barRef === null ? barY : this.barRef + 0.1 * (barY - this.barRef);
@@ -452,12 +567,13 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     const chinOver = chinAboveBar > this.cfg.chinOverBarMargin;
     // Counting: the top is reached unless the chin stayed CLEARLY below the bar. A rep within the
     // measurement error of the bar counts, and its chin verdict says "uncertain" instead.
-    const chinBand = this.cfg.chinBand * (chin.source === "mouth" ? 1 : this.cfg.roughChinBand);
+    const chinBand = this.cfg.chinBand * (preciseChin(chin.source) ? 1 : this.cfg.roughChinBand);
     const chinReached = chinAboveBar > this.cfg.chinOverBarMargin - chinBand;
     // Head height in torso lengths: a pull must lift it, not just bend the elbows.
     // Measured from the bar where it hung, not the hands: letting go drops the hands, not the head.
     const headH = torsoLenY > 1e-6 ? ((this.barRef ?? barY) - chin.y) / torsoLenY : NaN;
     if ((this.phase === "SETUP" || this.phase === "HANG" || this.phase === "LOWER") && headH < this.headLow.h) this.headLow = { h: headH, t };
+    if (hanging && handsOnBar && headH < this.hangHeadMin) this.hangHeadMin = headH;
     const headRose = !Number.isFinite(headH) || !Number.isFinite(this.headLow.h) || headH - this.headLow.h >= this.cfg.pullStartRise;
     const wristVis = (im[LM.LEFT_WRIST].visibility + im[LM.RIGHT_WRIST].visibility) / 2;
 
@@ -475,14 +591,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     // Seen first right after the athlete was hidden: the pull started while hidden.
     // The pull began when the head was lowest (the head-rise check fires a little later).
     const startAt = this.turn.resumedFrom ?? (Number.isFinite(this.headLow.h) ? Math.min(t, this.headLow.t) : t);
-    const startRep = () => {
-      const headFrom = Number.isFinite(this.headLow.h) ? this.headLow.h : headH;
-      this.headLow = { h: Infinity, t: 0 };
-      this.rep = this.newRep(startAt);
-      this.rep.headFrom = headFrom;
-      this.turn.newRep();
-      this.phase = "PULL";
-    };
+    const startRep = () => this.beginRep(startAt, headH);
 
     this.bestHang.push(hanging ? elbow : NaN);
     if (this.offBarFrames >= this.minFrames && this.phase !== "SETUP") {
@@ -574,7 +683,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
       // Uneven pulling shows on the way up; the lowering adds only noise (SAM 3D Body from behind reads the elbows 20-30° apart on a slow, even descent).
       r.elbowDiff.push(leftOk && rightOk && elbow < 150 && this.phase !== "LOWER" ? Math.abs(elbowL - elbowR) : NaN);
       r.frames++;
-      if (chin.source === "mouth") r.mouthFrames++;
+      if (preciseChin(chin.source)) r.preciseChinFrames++;
     }
     const hipSwing = torsoLenI > 0 && r.hipXMax > r.hipXMin ? (r.hipXMax - r.hipXMin) / torsoLenI : 0;
     if (inRep) r.hipSwing = hipSwing;
@@ -650,9 +759,9 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     const F = PULLUP_FAULTS;
     const strict = c.mode === "strict";
 
-    // Ears / nose are a rough chin proxy (filmed from behind, or 3D poses without a mouth):
+    // Ears / nose are a rough chin proxy (filmed from behind without a model chin):
     // a wider band, so only clear cases pass or fail, and less confidence.
-    const roughChin = r.frames > 0 && r.mouthFrames / r.frames < 0.5;
+    const roughChin = r.frames > 0 && r.preciseChinFrames / r.frames < 0.5;
     let chin = judge(F.chinNotOver, r.chinAboveBar.value, c.chinOverBarMargin, c.chinBand * (roughChin ? c.roughChinBand : 1), false);
     if (!this.bar) chin = softenVerdict(chin, c.barFromWristsConfidence);
     if (roughChin) chin = softenVerdict(chin, 0.6);
