@@ -24,6 +24,8 @@ On Linux/macOS the venv's Python is `server/nlf/.venv/bin/python`.
 
 ## Use
 
+Step-by-step PowerShell commands for a test run: [TESTING.md](TESTING.md).
+
 ```bash
 # → server/out/<name>.nlf.app.json, the file the web app loads with "⇪ Nạp kết quả 3D"
 server/nlf/.venv/Scripts/python.exe server/nlf/run_nlf.py samples/pull3.mp4 [--stride 2] [--max-frames N]
