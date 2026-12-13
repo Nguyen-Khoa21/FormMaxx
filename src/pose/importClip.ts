@@ -8,8 +8,11 @@ import type { Landmark, PoseFrame } from "./types";
  */
 export const IMPORT_FORMAT = "formmaxx-pose-v1";
 
-/** Poses from a fitted 3D body model (server/pose3d: SAM 3D Body), as named in the file's "engine". */
-export const isBodyModel = (engine: string): boolean => /SAM 3D Body/i.test(engine);
+/**
+ * Poses from a fitted 3D body model, as named in the file's "engine":
+ * SAM 3D Body (server/pose3d) or NLF's SMPL-X fit (server/nlf).
+ */
+export const isBodyModel = (engine: string): boolean => /SAM 3D Body|\bNLF\b/i.test(engine);
 
 interface FileFrame {
   /** Video frame index. */

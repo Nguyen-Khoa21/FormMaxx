@@ -61,6 +61,7 @@ describe("parsePoseFile", () => {
 
   it("tells a 3D body model from MediaPipe by the engine name", () => {
     expect(isBodyModel("SAM 3D Body")).toBe(true);
+    expect(isBodyModel("NLF-L (SMPL-X)")).toBe(true);
     expect(isBodyModel("MediaPipe Heavy (Python)")).toBe(false);
     expect(isBodyModel("MediaPipe Pose (lite)")).toBe(false);
   });

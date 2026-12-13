@@ -1,0 +1,6 @@
+# CUDA build of PyTorch (any NVIDIA GPU with a recent driver; the wheel ships its own CUDA):
+#   uv pip install --python server/nlf/.venv/Scripts/python.exe -r server/nlf/requirements.txt --index-url https://download.pytorch.org/whl/cu128 --extra-index-url https://pypi.org/simple
+torch==2.11.0
+torchvision==0.26.0
+opencv-python==5.1.0.95
+numpy==2.5.4
