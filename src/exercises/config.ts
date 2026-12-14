@@ -239,9 +239,38 @@ export const PULLUP_CONFIG = {
   /** Hip angle (shoulder–hip–knee) below this = knees driven up (kipping). Side view, or any view with a 3D body model. */
   minHipAngle: 140,
   kipBand: 8,
-  /** L/R elbow angle difference that counts as uneven pulling. Front/back view. */
+  /**
+   * L/R elbow angle difference on the way up that counts as uneven pulling, after
+   * removing the steady difference the pose model reads at the dead hang (a far
+   * arm often reads 10–20° more bent all set long). Live (frame by frame, no
+   * whole clip): front/back view only, raw difference.
+   */
   asymmetryDeg: 20,
   asymmetryBand: 5,
+  /**
+   * Offline, any view: the bar's direction to the camera (scene/barView.ts) lets the
+   * arms be compared from an angle. Past this bar yaw (nearly end-on) the far arm is
+   * hidden behind the body: not judged.
+   */
+  maxAsymmetryYaw: 70,
+  /** The far arm is measured less well the more the bar turns away: band grows by this per degree of bar yaw (3D body model). */
+  farArmBandPerDeg: 0.15,
+  /** …and this many times more with MediaPipe (its depth is a guess). */
+  roughFarArmFactor: 2,
+  /** A dead-hang L/R difference beyond this: the model reads the arms too differently to compare them. */
+  maxHangOffset: 25,
+  /** Dead-hang frames for that difference: within this many degrees of the straightest hang of the clip. */
+  hangOffsetWindow: 10,
+  /**
+   * Elbow path in the bar's frame (out along the bar, forward across it), L/R difference
+   * on the way up beyond the dead hang's, in forearm lengths. Not calibrated on labelled clips: on four
+   * ordinary-looking NLF sets the per-rep value stayed ≤ 0.5 (mostly the sideways part), so only a clearly
+   * lopsided elbow flare counts.
+   */
+  elbowPathDiff: 0.65,
+  elbowPathBand: 0.1,
+  /** Both arms must be seen on at least this share of a rep's frames to compare them. */
+  minBothArmsShare: 0.5,
   ...VIEW_YAW,
 };
 

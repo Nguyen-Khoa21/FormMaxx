@@ -1,4 +1,5 @@
 import type { BarLine, GrayImage } from "../scene/bar";
+import type { BarView } from "../scene/barView";
 import type { PoseFrame } from "../pose/types";
 
 export type ExerciseId = "squat" | "pullup";
@@ -102,6 +103,8 @@ export interface ClipContext {
   frameMs: number;
   /** The pull-up bar found in the picture (normalized image coords, before levelling); null = not found / not looked for. */
   bar: BarLine | null;
+  /** The bar's direction to the camera (pull-up, scene/barView.ts); null = unknown. */
+  barView?: BarView | null;
 }
 
 /** What the video itself shows besides the poses, for prepare(). */

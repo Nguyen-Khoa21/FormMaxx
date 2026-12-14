@@ -546,7 +546,9 @@ export default function App() {
               people: tracked ? String(tracked.people) : "—",
               view: analysis && Number.isFinite(analysis.context.yaw) ? `${analysis.context.view} (${Math.round(analysis.context.yaw)}°)` : "—",
               roll: analysis ? rollText(analysis.context) : "—",
-              ...(exerciseId === "pullup" ? { bar: analysis ? barText(analysis.context) : "—" } : {}),
+              ...(exerciseId === "pullup"
+                ? { bar: analysis ? barText(analysis.context) : "—", barAngle: analysis ? barAngleText(analysis.context) : "—" }
+                : {}),
             }}
           />
         </aside>
@@ -566,6 +568,15 @@ function rollText(ctx: ClipContext): string {
 function barText(ctx: ClipContext): string {
   if (!ctx.bar) return "đoán từ tay (không thấy rõ xà trong hình)";
   return `thấy trong hình (nghiêng ${ctx.bar.angleDeg.toFixed(1)}°, rõ ×${Number.isFinite(ctx.bar.distinctness) ? ctx.bar.distinctness.toFixed(1) : "∞"})`;
+}
+
+/** Which way the bar runs to the camera (0° = square-on), where that came from, and the arm nearer the camera. */
+function barAngleText(ctx: ClipContext): string {
+  const bv = ctx.barView;
+  if (!bv) return "— (không đủ khung treo người)";
+  const src = bv.source === "image" ? "từ độ nghiêng xà trong hình" : bv.rough ? "từ tay (độ sâu MediaPipe, ước lượng)" : "từ tay 3D";
+  const near = bv.nearSide ? `, tay gần camera: ${bv.nearSide === "left" ? "trái" : "phải"}` : ", chính diện";
+  return `${Math.abs(bv.yawDeg).toFixed(0)}° ${src}${near}`;
 }
 
 const pct = (part: number, total: number) => `${total ? Math.round((part / total) * 100) : 0}%`;

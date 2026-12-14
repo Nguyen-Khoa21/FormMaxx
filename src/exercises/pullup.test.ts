@@ -5,6 +5,9 @@ import { analyzeClip } from "./analyzeClip";
 import { PULLUP_FAULTS, PullupAnalyzer } from "./pullup";
 import type { AnalysisResult, VerdictStatus } from "./types";
 import type { PoseFrame } from "../pose/types";
+import { LM } from "../pose/landmarks";
+
+const LM_LEFT = { shoulder: LM.LEFT_SHOULDER, elbow: LM.LEFT_ELBOW, wrist: LM.LEFT_WRIST };
 
 function run(elbows: number[], extra: (elbow: number, i: number) => Omit<PullupPose, "elbow"> = () => ({}), cfg: Partial<PullupConfig> = {}) {
   const a = new PullupAnalyzer(cfg);
@@ -254,7 +257,7 @@ describe("PullupAnalyzer", () => {
     expect(status(fromSide, PULLUP_FAULTS.asymmetry.id)).toBe("not_applicable");
   });
 
-  it("oblique (diagonal) view: uneven arms are not judged — the far arm can't be measured reliably", () => {
+  it("live (frame by frame, bar direction unknown): an oblique view does not judge uneven arms", () => {
     const uneven = (e: number) => ({ elbowR: Math.min(180, e + 30) });
     const slightTurn = run(path([175, 45, 175]), (e) => ({ ...uneven(e), yaw: 15 })).result;
     expect(slightTurn.view).toBe("front");
@@ -267,6 +270,76 @@ describe("PullupAnalyzer", () => {
     const v = diagonal.history[0].verdicts.find((x) => x.fault.id === PULLUP_FAULTS.asymmetry.id);
     expect(v?.status).toBe("not_applicable");
     expect(v?.reason).toBe("wrong_view");
+  });
+
+  describe("uneven arms from any camera angle (whole clip: bar direction known)", () => {
+    const hold = (n = 20) => Array<number>(n).fill(175);
+    const clipAt = (pose: (e: number) => Partial<PullupPose>, bodyModel = true, keys = [175, 45, 175]) => {
+      const elbows = [...hold(), ...path(keys), ...hold()];
+      const frames = elbows.map((e, i) => pullupFrame({ elbow: e, ...pose(e) }, i * 33));
+      return analyzeClip(new PullupAnalyzer(), frames, undefined, { bodyModel });
+    };
+    const asym = (res: { history: AnalysisResult["history"] }) =>
+      res.history.map((rep) => rep.verdicts.find((v) => v.fault.id === PULLUP_FAULTS.asymmetry.id)!);
+    // One arm lags more the higher the pull goes; both straight at the dead hang.
+    const lagging = (e: number) => e + 0.45 * (175 - e);
+
+    it("finds the bar turned 45° and the right arm nearer the camera", () => {
+      const res = clipAt(() => ({ yaw: 45 }));
+      expect(res.context.barView?.yawDeg).toBeCloseTo(45, 0);
+      expect(res.context.barView?.nearSide).toBe("right");
+    });
+
+    for (const yaw of [0, 45, 60]) {
+      it(`yaw ${yaw}°: an even pull passes, an uneven one fails`, () => {
+        const even = asym(clipAt(() => ({ yaw })));
+        expect(even.length).toBeGreaterThan(0);
+        for (const v of even) expect(v.status).toBe("pass");
+        const uneven = asym(clipAt((e) => ({ yaw, elbowR: lagging(e) })));
+        expect(uneven.some((v) => v.status === "fail")).toBe(true);
+      });
+    }
+
+    it("the far arm reading 15° more bent all set long (the model's, not the athlete's) is not uneven pulling", () => {
+      // Left arm is the far one at +45°: it reads bent by 15° even at the dead hang.
+      const res = clipAt((e) => ({ yaw: 45, elbow: e - 15, elbowR: e }));
+      for (const v of asym(res)) expect(v.status).not.toBe("fail");
+    });
+
+    it("MediaPipe from an angle: judged, with a wider margin for the far arm", () => {
+      const even = asym(clipAt(() => ({ yaw: 45 }), false));
+      for (const v of even) expect(v.status).toBe("pass");
+      const uneven = asym(clipAt((e) => ({ yaw: 45, elbowR: lagging(e) }), false));
+      expect(uneven.some((v) => v.status === "fail")).toBe(true);
+      // A mild lag that a 3D body model calls out stays within MediaPipe's wider margin.
+      const mild = (e: number) => e + 0.3 * (175 - e);
+      expect(asym(clipAt((e) => ({ yaw: 45, elbowR: mild(e) }), true)).some((v) => v.status === "fail")).toBe(true);
+      expect(asym(clipAt((e) => ({ yaw: 45, elbowR: mild(e) }), false)).some((v) => v.status === "fail")).toBe(false);
+    });
+
+    it("nearly end-on to the bar: not judged", () => {
+      for (const v of asym(clipAt((e) => ({ yaw: 80, elbowR: lagging(e) })))) {
+        expect(v.status).toBe("not_applicable");
+        expect(v.reason).toBe("wrong_view");
+      }
+    });
+
+    it("the far arm hidden behind the body for most of the pull: uncertain", () => {
+      const elbows = [...hold(), ...path([175, 45, 175]), ...hold()];
+      const frames = elbows.map((e, i) => {
+        const f = pullupFrame({ elbow: e, yaw: 45, elbowR: lagging(e) }, i * 33);
+        // The left (far) arm is lost once the pull starts.
+        if (e < 165) for (const k of [LM_LEFT.shoulder, LM_LEFT.elbow, LM_LEFT.wrist]) f.image[k] = { ...f.image[k], visibility: 0.05 };
+        return f;
+      });
+      const res = analyzeClip(new PullupAnalyzer(), frames, undefined, { bodyModel: true });
+      const vs = asym(res);
+      expect(vs.length).toBeGreaterThan(0);
+      for (const v of vs) {
+        expect(v.status).toBe("uncertain");
+        expect(v.reason).toBe("occluded");
+      }
+    });
   });
 
   it("counts reps even when the straightest hang reads below the dead-hang angle", () => {
