@@ -14,7 +14,7 @@ import { it } from "vitest";
 import { PULLUP_FAULTS } from "../exercises/pullup";
 import { SQUAT_FAULTS } from "../exercises/squat";
 import type { ClipScene } from "../exercises/types";
-import { scoreClip, summarize, toMarkdown, type ClipOutcome, type EvalClip } from "./score";
+import { expectedFullReps, scoreClip, summarize, toMarkdown, type ClipOutcome, type EvalClip, type PullupClipLabels } from "./score";
 import { videoBackground } from "./video";
 
 const DIR = resolve(process.env.EVAL_DIR ?? "server/jobs/eval");
@@ -24,9 +24,16 @@ const DIR = resolve(process.env.EVAL_DIR ?? "server/jobs/eval");
  * purpose, so clean labels). "front_bent" is knees travelling forward with an
  * upright torso (see server/eval/ec3d_to_app.py): not a fault, and certainly
  * not a torso lean — it checks the analyzer does not call it one.
+ * Every sequence starts and ends standing, so a correct rep also locks out.
+ *
+ * "correct" is relative to each person: Sena's correct squats stop with the hip
+ * 0.1–0.28 thigh lengths ABOVE the knee (her "shallow" ones −0.5 to −0.64), shallow
+ * by the hip-vs-knee standard. The depth "false alarms" on correct reps (hip vs
+ * knee: side view, or any view read as 3D) are hers; the other three people's
+ * correct and shallow squats are split by hip = knee with no overlap.
  */
 const EC3D_EXPECT: Record<string, Record<string, boolean>> = {
-  correct: { [SQUAT_FAULTS.shallow.id]: false, [SQUAT_FAULTS.valgus.id]: false, [SQUAT_FAULTS.torsoLean.id]: false },
+  correct: { [SQUAT_FAULTS.shallow.id]: false, [SQUAT_FAULTS.valgus.id]: false, [SQUAT_FAULTS.torsoLean.id]: false, [SQUAT_FAULTS.noLockout.id]: false },
   shallow: { [SQUAT_FAULTS.shallow.id]: true },
   knees_inward: { [SQUAT_FAULTS.valgus.id]: true },
   front_bent: { [SQUAT_FAULTS.torsoLean.id]: false },
@@ -55,10 +62,7 @@ const SHORT: Record<string, string> = {
   asym: PULLUP_FAULTS.asymmetry.id,
 };
 
-interface ClipLabels {
-  view: string;
-  reps: ({ t: number } & Record<string, number>)[];
-}
+type ClipLabels = PullupClipLabels & { view: string };
 
 function labelledClips(): { clip: EvalClip; path: string; video: string }[] {
   const path = join(DIR, "labels/pexels_src.json");
@@ -73,7 +77,7 @@ function labelledClips(): { clip: EvalClip; path: string; video: string }[] {
     }));
     for (const [engine, source] of [["sam3d", "Pexels pull-up — SAM 3D Body"], ["mediapipe", "Pexels pull-up — MediaPipe Heavy (Python)"]] as const) {
       const file = `runs/${id}.${engine}.app.json`;
-      out.push({ path: join(DIR, file), video: join(DIR, `pexels/${id}.mp4`), clip: { file, exercise: "pullup", view: entry.view, source, reps: entry.reps.length, labels } });
+      out.push({ path: join(DIR, file), video: join(DIR, `pexels/${id}.mp4`), clip: { file, exercise: "pullup", view: entry.view, source, reps: expectedFullReps(entry), labels } });
     }
   }
   return out;
@@ -101,6 +105,12 @@ it("eval", { timeout: 600_000 }, () => {
     const text = readFileSync(path, "utf8");
     const scene = sceneOf(video, text);
     results.push({ ...scoreClip(clip, text, undefined, scene), source: clip.source, exercise: clip.exercise });
+    // EC3D is real 3D (several cameras): read it again as a 3D body model's poses are read,
+    // the ceiling of what SAM 3D Body can give a squat filmed from any angle.
+    if (clip.source === "EC3D") {
+      const source = "EC3D — đọc như mô hình 3D";
+      results.push({ ...scoreClip({ ...clip, source }, text, undefined, { bodyModel: true }), source, exercise: clip.exercise });
+    }
   }
   const sections: string[] = [];
   for (const source of [...new Set(results.map((r) => r.source))]) {

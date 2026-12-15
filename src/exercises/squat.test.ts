@@ -274,4 +274,51 @@ describe("SquatAnalyzer", () => {
     expect(down.reps).toBe(1);
     expect(down.partialReps).toBe(0);
   });
+
+  describe("poses from a 3D body model (SAM 3D Body): side-on checks from any angle", () => {
+    const clip = (knees: number[], extra: Extra, bodyModel: boolean) =>
+      analyzeClip(
+        new SquatAnalyzer(),
+        knees.map((knee, i) => squatFrame({ knee, ...(typeof extra === "function" ? extra(knee) : extra) }, i * 33)),
+        undefined,
+        { bodyModel },
+      );
+    const verdictOf = (r: { history: AnalysisResult["history"] }, id: string) =>
+      r.history.flatMap((h) => h.verdicts).filter((v) => v.fault.id === id);
+
+    it("front and diagonal views: depth is hip vs knee on the 3D joints", () => {
+      for (const extra of [{ view: "front" as const }, { yaw: 45 }]) {
+        // ~100° flexion with the hip still above the knee: shallow by the hip-vs-knee rule.
+        const shallow = clip(path([175, 80, 175]), extra, true);
+        expect(shallow.reps).toBe(1);
+        expect(verdictOf(shallow, SQUAT_FAULTS.shallow.id)[0].status).toBe("fail");
+        // MediaPipe's guessed depth: knee flexion fallback, too close to call.
+        expect(verdictOf(clip(path([175, 80, 175]), extra, false), SQUAT_FAULTS.shallow.id)[0].status).toBe("uncertain");
+        expect(verdictOf(clip(path([175, 40, 175]), extra, true), SQUAT_FAULTS.shallow.id)[0].status).toBe("pass");
+      }
+    });
+
+    it("front and diagonal views: torso lean is judged", () => {
+      const lean = (extra: Extra) => (knee: number) => ({ ...(extra as object), lean: shinLeanFor(knee) + (knee < 140 ? 25 : 0) });
+      for (const extra of [{ view: "front" as const }, { yaw: 45 }]) {
+        expect(verdictOf(clip(path([175, 40, 175]), lean(extra), true), SQUAT_FAULTS.torsoLean.id)[0].status).toBe("fail");
+        expect(verdictOf(clip(path([175, 40, 175]), extra, true), SQUAT_FAULTS.torsoLean.id)[0].status).toBe("pass");
+        expect(verdictOf(clip(path([175, 40, 175]), lean(extra), false), SQUAT_FAULTS.torsoLean.id)[0].status).toBe("not_applicable");
+      }
+    });
+
+    it("front view: lockout is judged", () => {
+      const knees = [...path([175, 40, 157, 40, 175]), ...hold()];
+      const statuses = (bodyModel: boolean) => verdictOf(clip(knees, { view: "front" }, bodyModel), SQUAT_FAULTS.noLockout.id).map((v) => v.status);
+      expect(statuses(true)).toContain("fail");
+      expect(statuses(true)).toContain("pass");
+      expect(new Set(statuses(false))).toEqual(new Set(["not_applicable"]));
+    });
+
+    it("heel lift and knee caving keep their own views", () => {
+      const r = clip(path([175, 40, 175]), { yaw: 45 }, true);
+      expect(verdictOf(r, SQUAT_FAULTS.heelLift.id)[0].status).toBe("not_applicable");
+      expect(verdictOf(r, SQUAT_FAULTS.valgus.id)[0].status).toBe("not_applicable");
+    });
+  });
 });
