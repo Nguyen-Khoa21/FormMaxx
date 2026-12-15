@@ -1,7 +1,7 @@
 # FormMaxx · Form Tracking Lab
 
 A web test environment for **gym exercise form tracking** based on body joints (pose estimation).
-v1 supports **Squat** and **Pull-up** from an **uploaded video**. There is no live webcam mode: accuracy comes first.
+v1 supports **Squat**, **Pull-up** and **Push-up** (standard, on the knees, or hands on a bench) from an **uploaded video**. There is no live webcam mode: accuracy comes first.
 
 Features:
 
@@ -56,7 +56,7 @@ The pose engine sits behind the `PoseEngine` interface (`src/pose/PoseEngine.ts`
 src/
   pose/        PoseEngine interface, MediaPipe implementation, landmark indices
   geometry/    joint angles
-  exercises/   pure-TS analyzers (squat, pullup), config.ts = all thresholds, calibrate.ts = per-clip view/roll/frame rate
+  exercises/   pure-TS analyzers (squat, pullup, pushup), config.ts = all thresholds, calibrate.ts = per-clip view/roll/frame rate
   analysis/    poses -> athlete -> verdicts, shared by the app and the evaluation
   eval/        labeled-clip format, scoring and report (runner and fixtures in /eval)
   hooks/       video file source, whole-clip analysis (seek every frame -> detect), playhead sync
@@ -68,7 +68,7 @@ src/
 
 ## Tuning thresholds
 
-All thresholds live in [`src/exercises/config.ts`](src/exercises/config.ts) (depth, torso vs shin, knee-caving FPPA, lockout, swing/kip, … each with an uncertainty band).
+All thresholds live in [`src/exercises/config.ts`](src/exercises/config.ts) (depth, torso vs shin, knee-caving FPPA, lockout, swing/kip, push-up body line, … each with an uncertainty band).
 Open the **Debug** panel in the app to see the raw values while tuning, then run `npm run test` to make sure the logic is still correct.
 The uncertainty bands are still guesses, smaller than the measurement error reported for single-camera pose models. Change thresholds against labeled clips (`npm run eval` suggests a data-driven threshold per fault next to the current one), not against a single video.
 
@@ -76,4 +76,5 @@ The uncertainty bands are still guesses, smaller than the measurement error repo
 
 - **Squat:** camera at hip height, **side-on 45–90°**, to measure depth and torso lean. Film **head-on** to check knee valgus.
 - **Pull-up:** **head-on or from behind**, with the bar, both arms and the hips in frame. Film from the side to check swing/kip.
+- **Push-up:** **side-on with the camera on the floor**, hands to feet in frame, to measure depth, lockout, hip sag/pike, head position and hips lagging on the way up. Film **head-first** (head toward the camera) to check left/right arm asymmetry. With a 3D model (SAM 3D Body / NLF) any angle works. Pick the variant (standard / knees / bench) and the depth rule (elbows to 90° or chest to the floor) above the video; the app warns if the clip looks like a different variant.
 - Fit the whole body in frame, use enough light, and avoid loose clothing that hides the joints.

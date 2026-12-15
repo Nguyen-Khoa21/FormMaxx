@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { analyzeTracked, trackBrowserRun, trackClip } from "../analysis/pipeline";
+import { DEFAULT_OPTIONS } from "../exercises";
 import { SQUAT_FAULTS } from "../exercises/squat";
 import type { FaultVerdict, RepRecord, VerdictStatus } from "../exercises/types";
 import type { PoseClip } from "../pose/extractSequence";
@@ -138,11 +139,11 @@ function fixture(engines: { browser?: string; imported?: string } = { browser: "
   const imported = engines.imported ? clipOf(engines.imported) : null;
   const shown = (imported ?? browser)!;
   const run = browser ? trackBrowserRun(browser, null) : null;
-  const analysis = analyzeTracked("squat", { barPosition: "none", pullupMode: "strict" }, shown, trackClip(shown, null, run));
+  const analysis = analyzeTracked("squat", DEFAULT_OPTIONS, shown, trackClip(shown, null, run));
   return buildFixture({
     video: { name: "set.mp4", durationMs: shown.durationMs, width: 1280, height: 720 },
     exercise: "squat",
-    options: { barPosition: "none", pullupMode: "strict" },
+    options: DEFAULT_OPTIONS,
     pick: null,
     browser,
     imported,
@@ -185,7 +186,7 @@ describe("fixtures", () => {
 
   it("stored poses give the same verdicts as the app's", () => {
     const original = clipOf("MediaPipe");
-    const opts = { barPosition: "none", pullupMode: "strict" } as const;
+    const opts = DEFAULT_OPTIONS;
     const direct = analyzeTracked("squat", opts, original, trackClip(original, null, null));
     const fx = parseFixture(serializeFixture(fixture()), "set.json");
     const stored = unpackClip(fx.poses.browser!);
@@ -199,7 +200,7 @@ describe("fixtures", () => {
     const fx = buildFixture({
       video: { name: "set.mp4", durationMs: browser.durationMs, width: 64, height: 64 },
       exercise: "pullup",
-      options: { barPosition: "none", pullupMode: "strict" },
+      options: DEFAULT_OPTIONS,
       pick: null,
       browser,
       imported: null,
@@ -216,7 +217,7 @@ describe("fixtures", () => {
     const fx = buildFixture({
       video: { name: "set.mp4", durationMs: imported.durationMs, width: 64, height: 64 },
       exercise: "pullup",
-      options: { barPosition: "none", pullupMode: "strict" },
+      options: DEFAULT_OPTIONS,
       pick: null,
       browser: null,
       imported,

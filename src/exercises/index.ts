@@ -1,5 +1,6 @@
-import type { BarPosition, PullupMode } from "./config";
+import type { BarPosition, PullupMode, PushupDepth, PushupVariant } from "./config";
 import { PullupAnalyzer } from "./pullup";
+import { PushupAnalyzer } from "./pushup";
 import { SquatAnalyzer } from "./squat";
 import type { ExerciseAnalyzer, ExerciseId } from "./types";
 
@@ -7,9 +8,11 @@ import type { ExerciseAnalyzer, ExerciseId } from "./types";
 export interface ExerciseOptions {
   barPosition: BarPosition;
   pullupMode: PullupMode;
+  pushupVariant: PushupVariant;
+  pushupDepth: PushupDepth;
 }
 
-export const DEFAULT_OPTIONS: ExerciseOptions = { barPosition: "none", pullupMode: "strict" };
+export const DEFAULT_OPTIONS: ExerciseOptions = { barPosition: "none", pullupMode: "strict", pushupVariant: "standard", pushupDepth: "elbow90" };
 
 export interface ExerciseMeta {
   id: ExerciseId;
@@ -49,7 +52,21 @@ export const EXERCISES: Record<ExerciseId, ExerciseMeta> = {
     ],
     create: (opts) => new PullupAnalyzer({ mode: opts.pullupMode }),
   },
+  pushup: {
+    id: "pushup",
+    name: "Push-up",
+    cameraTip:
+      "Quay NGANG (bên cạnh), camera đặt sát sàn ngang vai, thấy cả người từ tay tới bàn chân: đo được độ sâu, duỗi tay ở đỉnh, võng/chổng hông, cúi/ngửa đầu và hông bị bỏ lại khi đẩy lên. Quay CHÍNH DIỆN (đầu hướng về camera) chỉ để kiểm tra lệch tay trái/phải. Với mô hình 3D (SAM 3D Body / NLF) quay góc nào cũng được.",
+    phases: [
+      { id: "SETUP", label: "Chuẩn bị" },
+      { id: "TOP", label: "Chống thẳng" },
+      { id: "DESCENT", label: "Hạ xuống" },
+      { id: "BOTTOM", label: "Đáy" },
+      { id: "ASCENT", label: "Đẩy lên" },
+    ],
+    create: (opts) => new PushupAnalyzer({ variant: opts.pushupVariant, depth: opts.pushupDepth }),
+  },
 };
 
-export type { BarPosition, PullupMode } from "./config";
+export type { BarPosition, PullupMode, PushupDepth, PushupVariant } from "./config";
 export type { AnalysisResult, ExerciseAnalyzer, ExerciseId } from "./types";
