@@ -1,4 +1,4 @@
-import type { BarPosition, ExerciseId, PullupMode } from "../exercises";
+import type { BarPosition, ExerciseId, PullupMode, PushupDepth, PushupVariant } from "../exercises";
 import type { ClipAnalysis } from "../exercises/analyzeClip";
 import type { PoseClip } from "../pose/extractSequence";
 import type { ImportedClip } from "../pose/importClip";
@@ -34,6 +34,9 @@ export interface SessionMeta {
   exerciseId: ExerciseId;
   barPosition: BarPosition;
   pullupMode: PullupMode;
+  /** Missing in sessions saved before push-up existed. */
+  pushupVariant?: PushupVariant;
+  pushupDepth?: PushupDepth;
   /** Shown with the 3D poses (else MediaPipe's) when reopened. */
   use3D: boolean;
   pick: SubjectPick | null;
@@ -53,7 +56,7 @@ export interface SessionData {
   imported: ImportedClip | null;
 }
 
-export type SessionSettings = Pick<SessionMeta, "exerciseId" | "barPosition" | "pullupMode" | "use3D" | "pick">;
+export type SessionSettings = Pick<SessionMeta, "exerciseId" | "barPosition" | "pullupMode" | "pushupVariant" | "pushupDepth" | "use3D" | "pick">;
 
 /** Keep at most this many analyses; the oldest go first. */
 export const MAX_SESSIONS = 20;

@@ -1,7 +1,8 @@
 import type { BarLine, GrayImage } from "../scene/bar";
+import type { BarView } from "../scene/barView";
 import type { PoseFrame } from "../pose/types";
 
-export type ExerciseId = "squat" | "pullup";
+export type ExerciseId = "squat" | "pullup" | "pushup";
 
 export type Severity = "warn" | "error";
 
@@ -94,7 +95,7 @@ export interface ClipContext {
   primarySide: "left" | "right";
   /** Camera roll (degrees) undone before measuring; 0 = level or not corrected. */
   rollDeg: number;
-  /** Tilt of the upright body axis that was measured (NaN = too few upright frames). */
+  /** Tilt of the upright body axis (or the floor line, push-up) that was measured (NaN = too few frames). */
   measuredRollDeg: number;
   /** Upright frames the roll was measured on. */
   rollFrames: number;
@@ -102,6 +103,10 @@ export interface ClipContext {
   frameMs: number;
   /** The pull-up bar found in the picture (normalized image coords, before levelling); null = not found / not looked for. */
   bar: BarLine | null;
+  /** The bar's direction to the camera (pull-up, scene/barView.ts); null = unknown. */
+  barView?: BarView | null;
+  /** The pose looks like another variant than the one chosen (push-up); shown to the user, verdicts unchanged. */
+  variantWarning?: string;
 }
 
 /** What the video itself shows besides the poses, for prepare(). */

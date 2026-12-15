@@ -8,7 +8,8 @@ import { PasserByNotice } from "./components/PasserByNotice";
 import { SessionHistory } from "./components/SessionHistory";
 import { Button, Card, Segmented } from "./components/ui";
 import { VideoStage } from "./components/VideoStage";
-import { DEFAULT_OPTIONS, EXERCISES, type BarPosition, type ExerciseId, type PullupMode } from "./exercises";
+import { DEFAULT_OPTIONS, EXERCISES, type ExerciseId, type ExerciseOptions } from "./exercises";
+import { PUSHUP_VARIANT_LABELS } from "./exercises/pushup";
 import type { AnalysisResult, ClipContext } from "./exercises/types";
 import { useClipAnalysis, usePlayhead, type ClipState } from "./hooks/useClipAnalysis";
 import { usePoseEngine } from "./hooks/usePoseEngine";
@@ -56,8 +57,11 @@ function thumbnailOf(video: HTMLVideoElement | null): string | null {
 
 export default function App() {
   const [exerciseId, setExerciseId] = useState<ExerciseId>("squat");
-  const [barPosition, setBarPosition] = useState<BarPosition>(DEFAULT_OPTIONS.barPosition);
-  const [pullupMode, setPullupMode] = useState<PullupMode>(DEFAULT_OPTIONS.pullupMode);
+  const [options, setOptions] = useState<ExerciseOptions>(DEFAULT_OPTIONS);
+  const setOption =
+    <K extends keyof ExerciseOptions>(key: K) =>
+    (value: ExerciseOptions[K]) =>
+      setOptions((o) => ({ ...o, [key]: value }));
 
   const exercise = EXERCISES[exerciseId];
   const engineState = usePoseEngine();
@@ -129,8 +133,8 @@ export default function App() {
 
   // 3) Exercise analysis over the athlete's frames — cheap, re-runs when exercise/options change.
   const analyze = useCallback(
-    (c: PoseClip, t: TrackedClip) => analyzeTracked(exerciseId, { barPosition, pullupMode }, c, t, browserClip),
-    [exerciseId, barPosition, pullupMode, browserClip],
+    (c: PoseClip, t: TrackedClip) => analyzeTracked(exerciseId, options, c, t, browserClip),
+    [exerciseId, options, browserClip],
   );
   const analysis = useMemo(() => (clip && tracked ? analyze(clip, tracked) : null), [clip, tracked, analyze]);
 
@@ -163,8 +167,12 @@ export default function App() {
         const { meta, data } = from;
         setRestore({ fileId, browserClip: data.browserClip, imported: data.imported, use3D: meta.use3D, pick: meta.pick });
         setExerciseId(meta.exerciseId);
-        setBarPosition(meta.barPosition);
-        setPullupMode(meta.pullupMode);
+        setOptions({
+          barPosition: meta.barPosition,
+          pullupMode: meta.pullupMode,
+          pushupVariant: meta.pushupVariant ?? DEFAULT_OPTIONS.pushupVariant,
+          pushupDepth: meta.pushupDepth ?? DEFAULT_OPTIONS.pushupDepth,
+        });
         session.current = { ...meta, updatedAt: now };
         void history.save(session.current);
       } else {
@@ -178,8 +186,7 @@ export default function App() {
           fileLastModified: file.lastModified,
           fileType: file.type,
           exerciseId,
-          barPosition,
-          pullupMode,
+          ...options,
           use3D: true,
           pick: null,
           summary: null,
@@ -193,7 +200,7 @@ export default function App() {
       setSessionId(session.current.id);
       setLastSessionId(session.current.id);
     },
-    [source, history, exerciseId, barPosition, pullupMode],
+    [source, history, exerciseId, options],
   );
 
   /** A file picked or dropped: one analyzed before opens with its saved result. */
@@ -259,8 +266,7 @@ export default function App() {
     const t = setTimeout(() => {
       Object.assign(s, {
         exerciseId,
-        barPosition,
-        pullupMode,
+        ...options,
         use3D: useImported,
         pick,
         summary: analysis ? summarize(analysis, showingImported ? imported.engine : "MediaPipe") : s.summary,
@@ -269,7 +275,7 @@ export default function App() {
     }, 400);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, exerciseId, barPosition, pullupMode, useImported, pick, analysis]);
+  }, [sessionId, exerciseId, options, useImported, pick, analysis]);
 
   /** A file for the evaluation set (eval/README.md): these poses and settings, with the reps found here to label. */
   const exportForLabeling = () => {
@@ -284,7 +290,7 @@ export default function App() {
         height: v?.videoHeight || clip.height,
       },
       exercise: exerciseId,
-      options: { barPosition, pullupMode },
+      options,
       pick,
       browser: browserClip,
       imported,
@@ -369,27 +375,47 @@ export default function App() {
               onChange={setExerciseId}
               options={Object.values(EXERCISES).map((e) => ({ value: e.id, label: e.name }))}
             />
-            {exerciseId === "squat" ? (
+            {exerciseId === "squat" && (
               <Segmented
                 size="sm"
-                value={barPosition}
-                onChange={setBarPosition}
+                value={options.barPosition}
+                onChange={setOption("barPosition")}
                 options={[
                   { value: "none", label: "Không tạ" },
                   { value: "high", label: "High-bar" },
                   { value: "low", label: "Low-bar" },
                 ]}
               />
-            ) : (
+            )}
+            {exerciseId === "pullup" && (
               <Segmented
                 size="sm"
-                value={pullupMode}
-                onChange={setPullupMode}
+                value={options.pullupMode}
+                onChange={setOption("pullupMode")}
                 options={[
                   { value: "strict", label: "Strict" },
                   { value: "kipping", label: "Kipping" },
                 ]}
               />
+            )}
+            {exerciseId === "pushup" && (
+              <>
+                <Segmented
+                  size="sm"
+                  value={options.pushupVariant}
+                  onChange={setOption("pushupVariant")}
+                  options={(["standard", "knee", "incline"] as const).map((v) => ({ value: v, label: PUSHUP_VARIANT_LABELS[v] }))}
+                />
+                <Segmented
+                  size="sm"
+                  value={options.pushupDepth}
+                  onChange={setOption("pushupDepth")}
+                  options={[
+                    { value: "elbow90", label: "Khuỷu 90°" },
+                    { value: "chest", label: "Ngực sát sàn" },
+                  ]}
+                />
+              </>
             )}
             <div className="h-6 w-px bg-zinc-800" />
             <Button variant={source.hasFile ? "default" : "primary"} onClick={() => fileInput.current?.click()}>
@@ -464,6 +490,9 @@ export default function App() {
           {source.error && <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2 text-sm text-red-300">{source.error}</div>}
           {importError && (
             <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2 text-sm text-red-300">Không nạp được kết quả 3D: {importError}</div>
+          )}
+          {analysis?.context.variantWarning && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-sm text-amber-200">{analysis.context.variantWarning}</div>
           )}
           {importWarnings.length > 0 && (
             <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-sm text-amber-200">
@@ -546,7 +575,9 @@ export default function App() {
               people: tracked ? String(tracked.people) : "—",
               view: analysis && Number.isFinite(analysis.context.yaw) ? `${analysis.context.view} (${Math.round(analysis.context.yaw)}°)` : "—",
               roll: analysis ? rollText(analysis.context) : "—",
-              ...(exerciseId === "pullup" ? { bar: analysis ? barText(analysis.context) : "—" } : {}),
+              ...(exerciseId === "pullup"
+                ? { bar: analysis ? barText(analysis.context) : "—", barAngle: analysis ? barAngleText(analysis.context) : "—" }
+                : {}),
             }}
           />
         </aside>
@@ -558,7 +589,7 @@ export default function App() {
 /** Camera roll undone for this clip, or what was measured when it was too small (or too unsure) to undo. */
 function rollText(ctx: ClipContext): string {
   if (ctx.rollDeg) return `${ctx.rollDeg.toFixed(1)}° (đã chỉnh, ${ctx.rollFrames} khung)`;
-  if (Number.isNaN(ctx.measuredRollDeg)) return "— (ít khung đứng thẳng)";
+  if (Number.isNaN(ctx.measuredRollDeg)) return "— (không đủ khung để đo)";
   return `0 (đo ${ctx.measuredRollDeg.toFixed(1)}°)`;
 }
 
@@ -566,6 +597,15 @@ function rollText(ctx: ClipContext): string {
 function barText(ctx: ClipContext): string {
   if (!ctx.bar) return "đoán từ tay (không thấy rõ xà trong hình)";
   return `thấy trong hình (nghiêng ${ctx.bar.angleDeg.toFixed(1)}°, rõ ×${Number.isFinite(ctx.bar.distinctness) ? ctx.bar.distinctness.toFixed(1) : "∞"})`;
+}
+
+/** Which way the bar runs to the camera (0° = square-on), where that came from, and the arm nearer the camera. */
+function barAngleText(ctx: ClipContext): string {
+  const bv = ctx.barView;
+  if (!bv) return "— (không đủ khung treo người)";
+  const src = bv.source === "image" ? "từ độ nghiêng xà trong hình" : bv.rough ? "từ tay (độ sâu MediaPipe, ước lượng)" : "từ tay 3D";
+  const near = bv.nearSide ? `, tay gần camera: ${bv.nearSide === "left" ? "trái" : "phải"}` : ", chính diện";
+  return `${Math.abs(bv.yawDeg).toFixed(0)}° ${src}${near}`;
 }
 
 const pct = (part: number, total: number) => `${total ? Math.round((part / total) * 100) : 0}%`;

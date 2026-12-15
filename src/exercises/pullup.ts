@@ -3,6 +3,7 @@ import { LM, SIDE, type Side } from "../pose/landmarks";
 import type { Landmark, PoseFrame } from "../pose/types";
 import { baseContext, framesFor, levelFrame, levelPoint } from "./calibrate";
 import { barYAt, detectBar, type BarLine, type HandsOnBar } from "../scene/bar";
+import { barYawFromImage, correctDepth, elbowPath, fuseBarView, gripAxis, type BarView } from "../scene/barView";
 import {
   allVisible,
   failsOf,
@@ -19,6 +20,7 @@ import {
   SustainedMax,
   uncertain,
   ViewTracker,
+  worstVerdict,
 } from "./common";
 import { COMMON_CONFIG, PULLUP_CONFIG, type CommonConfig, type PullupConfig } from "./config";
 import type {
@@ -201,6 +203,19 @@ export function hangingHands(
   return { left: { x: median(lx), y: median(ly) }, right: { x: median(rx), y: median(ry) }, forearm: median(fa) };
 }
 
+const elbowAngleOf = (w: Landmark[], s: Side) => jointAngle(w[SIDE[s].shoulder], w[SIDE[s].elbow], w[SIDE[s].wrist]);
+
+/** The pose model's L − R readings at the dead hang (see PullupAnalyzer.measureHangArms). */
+interface HangArms {
+  /** Elbow angle, degrees. */
+  angle: number;
+  /** Elbow path in the bar's frame, forearm lengths. */
+  out: number;
+  fore: number;
+  /** Dead-hang frames measured (0 = none: no correction). */
+  frames: number;
+}
+
 /** Per-rep measurements, reset when a new pull starts. */
 class RepStats {
   minElbow = Infinity;
@@ -221,7 +236,13 @@ class RepStats {
   chinAboveBar: SustainedMax;
   /** Negated hip angle, so the sustained max is the sustained minimum hip angle. */
   negHipAngle: SustainedMax;
+  /** |L − R elbow angle| on the way up, less the dead hang's steady difference (offline). */
   elbowDiff: SustainedMax;
+  /** L − R elbow path difference in the bar's frame, less the dead hang's (forearm lengths; offline, bar direction known). */
+  pathDiff: SustainedMax;
+  /** Frames with at least one arm seen, and with both. */
+  armFrames = 0;
+  bothArmsFrames = 0;
   frames = 0;
   preciseChinFrames = 0;
   /** Head height above the hands (torso lengths) when the pull started, and the highest since. */
@@ -237,6 +258,7 @@ class RepStats {
     this.chinAboveBar = new SustainedMax(n);
     this.negHipAngle = new SustainedMax(n);
     this.elbowDiff = new SustainedMax(n);
+    this.pathDiff = new SustainedMax(n);
   }
 }
 
@@ -290,6 +312,11 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
   private ctx: ClipContext | null = null;
   /** The bar found in the picture (prepare), levelled like the frames; null = guessed from the hands. */
   private bar: Pick<BarLine, "a" | "b"> | null = null;
+  /**
+   * How the pose model reads the two arms at the dead hang (prepare): L − R elbow angle and
+   * elbow path. A steady difference there is the model's (a far arm reads more bent), not the athlete's.
+   */
+  private hangArms: HangArms | null = null;
   /** Frames a per-rep extreme / live fault must last (from the frame rate once known). */
   private minFrames: number;
 
@@ -332,10 +359,86 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
       b: levelPoint(bar.b, this.ctx.rollDeg, aspect),
     };
     this.minFrames = framesFor(this.common.sustainMs, this.ctx.frameMs);
+    // Which way the bar runs to the camera, then how the model reads the two arms at the dead hang.
+    this.ctx.barView = this.findBarView(frames, aspect);
+    this.hangArms = this.measureHangArms(frames);
     this.tracker = new FaultTracker(this.minFrames);
     this.bestHang = new SustainedMax(this.minFrames);
     this.rep = this.newRep(0);
     return this.ctx;
+  }
+
+  /** A frame as the analysis sees it: levelled, and with MediaPipe, the arms' depth from the bar's direction. */
+  private armWorld(f: PoseFrame): Landmark[] {
+    const bv = this.ctx?.barView;
+    return bv && !this.bodyModel ? correctDepth(f.world, bv) : f.world;
+  }
+
+  /** Hanging from the bar with both arms seen (levelled frame). */
+  private hangingBoth(f: PoseFrame, minVis: number) {
+    const { image: im, aspect } = f;
+    if (!allVisible(im, armIdx("left"), minVis) || !allVisible(im, armIdx("right"), minVis)) return null;
+    const l = gripY(im, "left", minVis, aspect, this.cfg);
+    const r = gripY(im, "right", minVis, aspect, this.cfg);
+    const head = headY(im, minVis);
+    return l.y < head && r.y < head ? { l, r } : null;
+  }
+
+  /** The bar's direction to the camera: from the 3D hands while hanging, and / or the bar's tilt in the picture. */
+  private findBarView(frames: ReadonlyArray<PoseFrame | null>, aspect: number): BarView | null {
+    const ctx = this.ctx!;
+    const minVis = this.common.minVisibility;
+    const pairs: { left: Landmark; right: Landmark }[] = [];
+    const lx: number[] = [], rx: number[] = [];
+    for (const raw of frames) {
+      if (!raw) continue;
+      const f = levelFrame(raw, ctx.rollDeg);
+      const g = this.hangingBoth(f, minVis);
+      if (!g) continue;
+      pairs.push({ left: f.world[LM.LEFT_WRIST], right: f.world[LM.RIGHT_WRIST] });
+      lx.push(g.l.x), rx.push(g.r.x);
+    }
+    const hands = lx.length ? { left: median(lx), right: median(rx) } : null;
+    let imageYawDeg = NaN;
+    if (this.bar && hands) {
+      const x = (hands.left + hands.right) / 2;
+      imageYawDeg = barYawFromImage(this.bar, { x, y: barYAt(this.bar, x) }, aspect);
+    }
+    return fuseBarView({ imageYawDeg, grip: gripAxis(pairs, this.minFrames), bodyModel: this.bodyModel, leftRightImageX: hands });
+  }
+
+  /**
+   * The dead hang's L − R readings: median over hanging frames with both arms seen
+   * and the arms within `hangOffsetWindow` of the clip's straightest hang.
+   */
+  private measureHangArms(frames: ReadonlyArray<PoseFrame | null>): HangArms {
+    const ctx = this.ctx!;
+    const c = this.cfg;
+    const minVis = this.common.minVisibility;
+    const axis = ctx.barView?.axis;
+    const rows: { mean: number; angle: number; out: number; fore: number }[] = [];
+    for (const raw of frames) {
+      if (!raw) continue;
+      const f = levelFrame(raw, ctx.rollDeg);
+      if (!this.hangingBoth(f, minVis)) continue;
+      const w = this.armWorld(f);
+      const l = elbowAngleOf(w, "left");
+      const r = elbowAngleOf(w, "right");
+      const p = axis ? elbowPath(w, axis) : null;
+      rows.push({ mean: (l + r) / 2, angle: l - r, out: p ? p.left.out - p.right.out : 0, fore: p ? p.left.fore - p.right.fore : 0 });
+    }
+    const none: HangArms = { angle: 0, out: 0, fore: 0, frames: 0 };
+    if (!rows.length) return none;
+    const means = rows.map((x) => x.mean).sort((a, b) => a - b);
+    const straightest = means[Math.floor(0.9 * (means.length - 1))];
+    const dead = rows.filter((x) => x.mean >= Math.max(c.pullStartAngle, straightest - c.hangOffsetWindow));
+    if (dead.length < this.minFrames) return { ...none, frames: dead.length };
+    return {
+      angle: median(dead.map((x) => x.angle)),
+      out: median(dead.map((x) => x.out)),
+      fore: median(dead.map((x) => x.fore)),
+      frames: dead.length,
+    };
   }
 
   finish(): RepRecord[] {
@@ -406,6 +509,7 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     this.hangHeadMin = Infinity;
     this.ctx = null;
     this.bar = null;
+    this.hangArms = null;
     this.minFrames = this.common.faultMinFrames;
     this.bestHang = new SustainedMax(this.minFrames);
     this.bodyModel = false;
@@ -543,7 +647,8 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     // A rolled camera tilts "up" in the image: level the frame first (offline, when the roll is known).
     const frame = this.ctx ? levelFrame(input, this.ctx.rollDeg) : input;
 
-    const { image: im, world: w, aspect, timestamp: t } = frame;
+    const { image: im, aspect, timestamp: t } = frame;
+    const w = this.armWorld(frame);
     const minVis = this.common.minVisibility;
     const leftOk = allVisible(im, armIdx("left"), minVis);
     const rightOk = allVisible(im, armIdx("right"), minVis);
@@ -568,9 +673,8 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
     const view = this.ctx ? this.ctx.view : this.viewTracker.update(frame);
     this.lastT = t;
     this.lastView = view;
-    const elbowOf = (s: Side) => jointAngle(w[SIDE[s].shoulder], w[SIDE[s].elbow], w[SIDE[s].wrist]);
-    const elbowL = leftOk ? elbowOf("left") : NaN;
-    const elbowR = rightOk ? elbowOf("right") : NaN;
+    const elbowL = leftOk ? elbowAngleOf(w, "left") : NaN;
+    const elbowR = rightOk ? elbowAngleOf(w, "right") : NaN;
     const elbow = leftOk && rightOk ? (elbowL + elbowR) / 2 : leftOk ? elbowL : elbowR;
 
     const sides: Side[] = [...(leftOk ? (["left"] as const) : []), ...(rightOk ? (["right"] as const) : [])];
@@ -711,7 +815,11 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
       if (headH > r.headMax) r.headMax = headH;
       r.negHipAngle.push(-hipAngle);
       // Uneven pulling shows on the way up; the lowering adds only noise (SAM 3D Body from behind reads the elbows 20-30° apart on a slow, even descent).
-      r.elbowDiff.push(leftOk && rightOk && elbow < 150 && this.phase !== "LOWER" ? Math.abs(elbowL - elbowR) : NaN);
+      const comparing = leftOk && rightOk && elbow < 150 && this.phase !== "LOWER";
+      r.elbowDiff.push(comparing ? Math.abs(elbowL - elbowR - (this.hangArms?.angle ?? 0)) : NaN);
+      r.pathDiff.push(comparing ? this.pathDiffOf(w) : NaN);
+      r.armFrames++;
+      if (leftOk && rightOk) r.bothArmsFrames++;
       r.frames++;
       if (preciseChin(chin.source)) r.preciseChinFrames++;
     }
@@ -750,7 +858,14 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
       if (strict && sagittal && hipAngle < c.minHipAngle - c.kipBand) {
         detected.push(fault(PULLUP_FAULTS.kip, [LM.LEFT_HIP, LM.RIGHT_HIP, LM.LEFT_KNEE, LM.RIGHT_KNEE]));
       }
-      if (view === "front" && leftOk && rightOk && elbow < 150 && Math.abs(elbowL - elbowR) > c.asymmetryDeg + c.asymmetryBand) {
+      const asym = this.asymmetryScope(view);
+      if (
+        asym.band !== null &&
+        leftOk &&
+        rightOk &&
+        elbow < 150 &&
+        Math.abs(elbowL - elbowR - (this.hangArms?.angle ?? 0)) > c.asymmetryDeg + asym.band
+      ) {
         detected.push(fault(PULLUP_FAULTS.asymmetry, [LM.LEFT_ELBOW, LM.RIGHT_ELBOW]));
       }
       if (this.phase === "LOWER" && !r.reachedTop && !this.turn.atGap) {
@@ -791,6 +906,9 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
         hipAngle: round(hipAngle),
         viewYaw: round(this.ctx ? this.ctx.yaw : this.viewTracker.yaw),
         rollDeg: this.ctx ? round(this.ctx.rollDeg) : "—",
+        barYaw: this.ctx?.barView ? round(this.ctx.barView.yawDeg) : "—",
+        nearArm: this.ctx?.barView?.nearSide ?? "—",
+        "elbowL - elbowR": leftOk && rightOk ? round(elbowL - elbowR) : "—",
         wristVis: round(wristVis, 2),
         lockoutPending: this.pending !== null,
       },
@@ -823,10 +941,60 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
           ? uncertain(F.swing, "low_quality")
           : judge(F.swing, hipSwing, c.maxHipSwing, c.swingBand, true),
       ),
-      view === "front"
-        ? judge(F.asymmetry, r.elbowDiff.value, c.asymmetryDeg, c.asymmetryBand, true)
-        : notApplicable(F.asymmetry, "wrong_view"),
+      this.asymmetryVerdict(view),
     ];
+  }
+
+  /** L − R elbow path in the bar's frame, less the dead hang's (forearm lengths). NaN = bar direction unknown. */
+  private pathDiffOf(w: Landmark[]): number {
+    const bv = this.ctx?.barView;
+    if (!bv) return NaN;
+    const p = elbowPath(w, bv.axis);
+    const h = this.hangArms;
+    const out = p.left.out - p.right.out - (h?.out ?? 0);
+    // Forward / back across the bar: only with real depth (a 3D body model).
+    const fore = this.bodyModel ? p.left.fore - p.right.fore - (h?.fore ?? 0) : 0;
+    return Math.hypot(out, fore);
+  }
+
+  /**
+   * Can the two arms be compared from this camera, and with what margin?
+   * Offline, with the bar's direction known: from any angle up to `maxAsymmetryYaw`,
+   * the margin growing with the bar's yaw (the far arm is measured less well),
+   * more with MediaPipe. Otherwise (live, or no bar direction): front / back view only.
+   */
+  private asymmetryScope(view: CameraView): { band: number; yaw: number } | { band: null; reason: "wrong_view" | "low_quality" } {
+    const c = this.cfg;
+    const bv = this.ctx?.barView;
+    if (!bv) return view === "front" ? { band: c.asymmetryBand, yaw: 0 } : { band: null, reason: "wrong_view" };
+    const yaw = Math.abs(bv.yawDeg);
+    if (yaw > c.maxAsymmetryYaw) return { band: null, reason: "wrong_view" };
+    // The model reads the arms so differently at the dead hang that the difference says nothing.
+    if (this.hangArms && Math.abs(this.hangArms.angle) > c.maxHangOffset) return { band: null, reason: "low_quality" };
+    const widen = yaw * c.farArmBandPerDeg * (this.bodyModel ? 1 : c.roughFarArmFactor);
+    return { band: c.asymmetryBand + widen, yaw };
+  }
+
+  /** Uneven pulling: the worse of the elbow angles and the elbow paths (bar frame), both against the dead hang. */
+  private asymmetryVerdict(view: CameraView): FaultVerdict {
+    const r = this.rep;
+    const c = this.cfg;
+    const F = PULLUP_FAULTS.asymmetry;
+    const scope = this.asymmetryScope(view);
+    if (scope.band === null) return scope.reason === "wrong_view" ? notApplicable(F, "wrong_view") : uncertain(F, "low_quality", r.elbowDiff.value);
+    const bv = this.ctx?.barView;
+    // From an angle the far arm hides behind the body: too little of it seen to compare.
+    if (bv?.nearSide && scope.yaw > c.frontMaxYaw && r.armFrames > 0 && r.bothArmsFrames / r.armFrames < c.minBothArmsShare) {
+      return uncertain(F, "occluded", r.elbowDiff.value);
+    }
+    let v = judge(F, r.elbowDiff.value, c.asymmetryDeg, scope.band, true);
+    if (Number.isFinite(r.pathDiff.value)) {
+      // The path margin widens with the bar's yaw like the angle's, relative to the angle threshold (stays below the path threshold).
+      const pathBand = c.elbowPathBand * (1 + (scope.band - c.asymmetryBand) / c.asymmetryDeg);
+      v = worstVerdict(v, judge(F, r.pathDiff.value, c.elbowPathDiff, pathBand, true));
+    }
+    // Bar direction from MediaPipe's own depth (bar not seen in the picture): less sure.
+    return bv?.rough ? softenVerdict(v, 0.7) : v;
   }
 
   /** `lockout`: known now (arms never straightened), or null = judged later from the dead hang. */
@@ -854,6 +1022,9 @@ export class PullupAnalyzer implements ExerciseAnalyzer {
         chinAboveBar: round(r.chinAboveBar.value, 3),
         minHipAngle: round(-r.negHipAngle.value),
         hipSwing: round(hipSwing, 2),
+        ...(Number.isFinite(r.elbowDiff.value) ? { elbowDiff: round(r.elbowDiff.value) } : {}),
+        ...(Number.isFinite(r.pathDiff.value) ? { elbowPathDiff: round(r.pathDiff.value, 2) } : {}),
+        ...(this.ctx?.barView ? { barYaw: round(this.ctx.barView.yawDeg) } : {}),
         ...(hiddenTop ? { topHidden: 1 } : {}),
       },
     };

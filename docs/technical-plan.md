@@ -165,6 +165,37 @@ Thêm cấu hình `mode: "strict" | "kipping"` vào `PULLUP_CONFIG`. Mặc đị
 
 **Sửa gợi ý góc máy** (`src/exercises/index.ts:33`): khuyến nghị quay **nghiêng/bên cạnh**, thấy rõ thanh xà, đầu và hông. Góc trước/sau chỉ dùng khi muốn kiểm tra lệch tay.
 
+### 3.4 Push-up
+
+Nguồn: `research_notes/Check form tập gym chính xác/expert_criteria_pushup.md`. Thêm vào `PUSHUP_CONFIG` hai tùy chọn người dùng chọn:
+- `variant: "standard" | "knee" | "incline"`. Mặc định `standard`. Với `knee`, đường thân là vai → hông → **gối** thay cho vai → hông → cổ chân.
+- `depth: "elbow90" | "chest"`. Mặc định `elbow90` (APFT/Air Force/FitnessGram: cánh tay trên ít nhất song song mặt sàn). `chest` là chuẩn chặt (CSEP: cằm chạm thảm; AFT: ngực chạm sàn).
+
+**Hệ quy chiếu cơ thể.** Không có khung đứng thẳng và không phát hiện được mặt sàn, nên mọi phép đo dùng chính cơ thể: hai tay là điểm tựa. **Đường thân** = vai → cổ chân (`knee`: vai → gối). **Trục "xuống"** = vuông góc với đường thân, hướng về phía cổ tay. **Đường sàn** = cổ tay → mũi chân (`knee`: cổ tay → gối). Các phép đo này không cần trọng lực hay hướng camera. Vì vậy chúng dùng được ở góc bên với MediaPipe và ở **mọi góc** với model 3D (`scene.bodyModel`, giống pull-up). Lỗi "mặt phẳng dọc" dưới đây = side với MediaPipe, mọi góc với 3D.
+
+**Độ nghiêng camera** lấy từ đường sàn chứ không từ khung đứng thẳng. Ở góc bên, dùng đường cổ tay → mũi chân (hoặc → gối). Ở góc trước, dùng đường nối hai cổ tay. Cả hai nằm ngang khi camera thẳng. Với `incline` ở góc bên thì không sửa nghiêng, và `ClipContext` ghi lại điều đó. Cần thêm callback `level` vào `baseContext`/`estimateRoll`, bên cạnh `upright`.
+
+**Đếm rep.** Máy trạng thái SETUP → TOP → DESCENT → BOTTOM → ASCENT → TOP theo gập khuỷu. Một rep **phải kèm vai hạ về phía tay**, giống bài học `pullStartRise` của pull-up: chỉ dựa vào góc khuỷu thì sinh rep ma. Rep nông vẫn được đếm và bị gắn lỗi (giống squat). Chỉ rep có gập khuỷu lớn nhất < 50° (góc trong > 130°) **[đề xuất]** mới là rep dở, không đếm.
+
+**Cảnh báo biến thể.** `prepare()` so tư thế với `variant` người dùng chọn. Gối sát mức sàn trong khi chọn `standard` → gợi ý "chống gối". Tay cao rõ rệt hơn chân → gợi ý "chống tay lên ghế". Kết quả lưu ở `ClipContext.variantWarning` và hiện trên UI. Cảnh báo này **không** đổi verdict.
+
+| ID | Định nghĩa đo | Góc máy hợp lệ (MediaPipe / 3D) | Ngưỡng ban đầu | Mức | Ghi chú |
+|---|---|---|---|---|---|
+| `pushup.shallow` | **`elbow90`, `standard`/`knee`:** tại đáy rep, khuỷu ngang hoặc cao hơn vai so với đường sàn (cánh tay trên ≥ song song sàn). Đây là tiêu chí quyết định. Dự phòng (góc khác, hoặc `incline`): gập khuỷu ≥ ngưỡng. **`chest`:** độ cao của vai so với mức cổ tay theo trục "xuống", tính theo chiều dài cánh tay trên | `elbow90`: side / mọi góc; dự phòng gập khuỷu: side, front, oblique. `chest`: side / mọi góc | Cánh tay trên so với đường sàn ≥ 0°, band ±6°. Dự phòng: gập khuỷu ≥ 90°, band ±8°. `chest`: vai cách mức tay ≤ 0,40 cánh tay trên, band ±0,10 **[đề xuất]** | error | Ở đáy, gập khuỷu thật là 98–130°, nên 90° là mức tối thiểu. Với `incline`, "chạm ghế" = vai xuống tới mức tay, nên `chest` vẫn dùng được |
+| `pushup.no_lockout` | Gập khuỷu còn lại ở đỉnh, giữa hai rep | side, front, oblique / mọi góc | Gập khuỷu ≤ 20° (≈ góc trong 160°), band ±5° **[đề xuất]** | error | Chấm sau rep: khi rep sau bắt đầu, hoặc sau khi giữ yên ở đỉnh 600 ms (mẫu `PendingLockout` của squat). Pull-up dùng 25°. Push-up tay ở trước thân nên bắt đầu chặt hơn và **phải kiểm trên clip thật** |
+| `pushup.hip_sag` | Hông lệch khỏi đường thân về phía sàn, tính theo chiều dài thân (vai–hông). Lấy giá trị lớn nhất duy trì được (`SustainedMax`) trong rep | Mặt phẳng dọc | 0,10 thân (≈ gập hông 9°), band ±0,03 **[đề xuất]** | error | Không có nghiên cứu nào cho số đo. Sai số pose (~5 cm) xấp xỉ ngưỡng, nên band rộng. Sag là lỗi an toàn (ưỡn thắt lưng khi chịu tải) |
+| `pushup.hip_pike` | Hông lệch khỏi đường thân về phía ngược sàn | Mặt phẳng dọc | 0,15 thân, band ±0,04 **[đề xuất]** | warn | Pike làm rep dễ hơn, không nguy hiểm, nên là warn |
+| `pushup.head` | Góc của tai so với đường thân kéo dài (hông → vai → tai). Có dấu: về phía sàn = cúi đầu, ngược lại = ngửa cổ | Mặt phẳng dọc | \|góc\| ≤ 25°, band ±10° **[đề xuất]** | warn | AFT phạt ngửa cổ; FitAQA phạt đầu chúi về sàn. Không có số. Điểm tai của MediaPipe nhiễu, nên ngưỡng rộng |
+| `pushup.hip_lag` | "Worm": trong nửa đầu pha đẩy lên, độ võng hông tăng so với lúc ở đáy (ngực lên trước, hông lên sau) | Mặt phẳng dọc | Tăng ≥ 0,06 thân, band ±0,03 **[đề xuất]** | warn | FMS (Cook 2001): "no lag in the lumbar spine". AFT: nâng ngực khi hông còn ở dưới. Khác với `hip_sag` (võng tĩnh) |
+| `pushup.asymmetry` | Chênh lệch gập khuỷu trái/phải trong rep, sau khi trừ độ lệch ổn định đọc được ở đỉnh (cách `maxHangOffset` của pull-up) | **front** / mọi góc đến giới hạn yaw (như `maxAsymmetryYaw` của pull-up) | 20°, band ±5° **[đề xuất]** | warn | QEVD có nhãn "side to side". Lực trái/phải ở người khỏe lệch < 10%. Không có ngưỡng động học. Từ góc bên, tay phía xa bị che nên không chấm |
+| Khuỷu mở rộng, độ rộng tay, tốc độ | Chưa có định nghĩa số đủ tin cậy từ một camera | — | — | — | **Không chấm.** Người dùng đã chọn không làm khuỷu mở. Chỉ xem xét lại khi có dữ liệu có nhãn |
+
+**Gợi ý góc máy:** quay **từ bên cạnh, camera đặt thấp ngang sàn**, thấy rõ cổ tay, vai, hông và cổ chân. Với model 3D thì góc nào cũng được. Góc trước chỉ dùng khi muốn kiểm tra lệch tay.
+
+**Độ tin cậy:** người chấm bất đồng nhiều với tiêu chí 90° (inter-rater 0,36–0,56 trên video), và MediaPipe chỉ đưa 43% góc khớp push-up vào trong 5°. Vì vậy mọi ngưỡng ở trên là **[đề xuất]** và sẽ chỉnh bằng `npm run eval` trên clip có nhãn của người dùng, không chỉnh theo một video lẻ.
+
+**Trạng thái.** Đã có: `src/exercises/pushup.ts` (+ `pushupGeometry.ts`), chọn biến thể và kiểu độ sâu trong app, cảnh báo khi clip trông như biến thể khác, cân camera nghiêng theo đường sàn (tay → mũi chân), unit test trên tư thế tổng hợp (`pushup.test.ts`: mọi lỗi × pass/fail/uncertain/not_applicable, 3D mọi góc, camera nghiêng, nhiễu, bị che ở đáy). Còn lại: quay + gán nhãn clip push-up thật, `npm run eval` cho MediaPipe và các model 3D, chỉnh các ngưỡng **[đề xuất]** theo dữ liệu.
+
 ---
 
 ## 4. Đầu vào, giao thức quay và kiểm soát chất lượng

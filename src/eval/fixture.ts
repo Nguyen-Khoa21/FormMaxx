@@ -1,5 +1,6 @@
 import { DEFAULT_OPTIONS, EXERCISES, type ExerciseId, type ExerciseOptions } from "../exercises";
 import { PULLUP_FAULTS } from "../exercises/pullup";
+import { PUSHUP_FAULTS } from "../exercises/pushup";
 import { SQUAT_FAULTS } from "../exercises/squat";
 import type { FaultDef, RepRecord } from "../exercises/types";
 import type { PoseClip } from "../pose/extractSequence";
@@ -77,6 +78,7 @@ export interface EvalFixture {
 export const FAULTS: Record<ExerciseId, FaultDef[]> = {
   squat: Object.values(SQUAT_FAULTS),
   pullup: Object.values(PULLUP_FAULTS),
+  pushup: Object.values(PUSHUP_FAULTS),
 };
 
 // ---------------------------------------------------------------------------

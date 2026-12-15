@@ -1,5 +1,5 @@
 import { analyzeClip } from "../exercises/analyzeClip";
-import { EXERCISES, type ExerciseId } from "../exercises";
+import { DEFAULT_OPTIONS, EXERCISES, type ExerciseId, type ExerciseOptions } from "../exercises";
 import type { ClipScene, FaultVerdict, RepRecord, VerdictStatus } from "../exercises/types";
 import { isBodyModel, parsePoseFile } from "../pose/importClip";
 import { selectSubject } from "../pose/selectSubject";
@@ -26,6 +26,8 @@ export interface EvalClip {
    * it, reps are matched in order.
    */
   labels: { atMs?: number; faults: Record<string, boolean> }[];
+  /** Settings the clip is judged with (e.g. the push-up variant); the rest are the app's defaults. */
+  options?: Partial<ExerciseOptions>;
 }
 
 export interface RepOutcome {
@@ -66,7 +68,7 @@ function repFor(history: RepRecord[], label: EvalClip["labels"][number], n: numb
 export function scoreClip(
   clip: EvalClip,
   text: string,
-  options = { barPosition: "none" as const, pullupMode: "strict" as const },
+  options: ExerciseOptions = { ...DEFAULT_OPTIONS, ...clip.options },
   scene?: ClipScene,
 ): ClipOutcome {
   const pose = parsePoseFile(text);

@@ -79,13 +79,56 @@ export function estimateRoll(
   frames: ReadonlyArray<PoseFrame | null>,
   upright: (f: PoseFrame) => { bottom: P2; top: P2 } | null,
   cfg = CALIBRATION_CONFIG,
-): { rollDeg: number; measuredDeg: number; frames: number } {
+): RollEstimate {
+  return rollFromTilts(frames, (f) => {
+    const axis = upright(f);
+    return axis ? tiltFromVertical(axis.bottom, axis.top, f.aspect) : NaN;
+  }, cfg);
+}
+
+/**
+ * Camera roll from a segment known to be level in the scene instead of an upright
+ * body: a push-up has no upright frames, but its hands and toes rest on the floor.
+ * Same deadzone and limit as estimateRoll.
+ */
+export function estimateRollFromLevel(
+  frames: ReadonlyArray<PoseFrame | null>,
+  level: (f: PoseFrame) => { a: P2; b: P2 } | null,
+  cfg = CALIBRATION_CONFIG,
+): RollEstimate {
+  return rollFromTilts(frames, (f) => {
+    const seg = level(f);
+    return seg ? tiltFromHorizontal(seg.a, seg.b, f.aspect) : NaN;
+  }, cfg);
+}
+
+export interface RollEstimate {
+  rollDeg: number;
+  measuredDeg: number;
+  frames: number;
+}
+
+/**
+ * Tilt (degrees) of a level segment from horizontal in the image, with the same
+ * sign as tiltFromVertical: positive = the picture is turned clockwise (the
+ * right end sits lower). A line has no direction: a and b may come in either order.
+ */
+export function tiltFromHorizontal(a: P2, b: P2, aspect: number): number {
+  let dx = (b.x - a.x) * aspect;
+  let dy = b.y - a.y;
+  if (dx === 0 && dy === 0) return NaN;
+  if (dx < 0 || (dx === 0 && dy < 0)) {
+    dx = -dx;
+    dy = -dy;
+  }
+  return (Math.atan2(dy, dx) * 180) / Math.PI;
+}
+
+function rollFromTilts(frames: ReadonlyArray<PoseFrame | null>, tiltOf: (f: PoseFrame) => number, cfg: typeof CALIBRATION_CONFIG): RollEstimate {
   const tilts: number[] = [];
   for (const f of frames) {
     if (!f) continue;
-    const axis = upright(f);
-    if (!axis) continue;
-    const t = tiltFromVertical(axis.bottom, axis.top, f.aspect);
+    const t = tiltOf(f);
     if (Number.isFinite(t)) tilts.push(t);
   }
   if (tilts.length < cfg.rollMinFrames) return { rollDeg: 0, measuredDeg: NaN, frames: tilts.length };
@@ -134,11 +177,18 @@ export function baseContext(
     frontMaxYaw: number;
     sideMinYaw: number;
     joints: (s: Side) => number[];
-    upright: (f: PoseFrame) => { bottom: P2; top: P2 } | null;
+    /** Frames where the body is upright: its axis gives the camera roll... */
+    upright?: (f: PoseFrame) => { bottom: P2; top: P2 } | null;
+    /** ...or, with no upright frames (push-up), a segment that is level in the scene. */
+    level?: (f: PoseFrame) => { a: P2; b: P2 } | null;
   },
 ): ClipContext {
   const { view, yaw } = clipView(frames, opts.frontMaxYaw, opts.sideMinYaw);
-  const roll = estimateRoll(frames, opts.upright);
+  const roll = opts.level
+    ? estimateRollFromLevel(frames, opts.level)
+    : opts.upright
+      ? estimateRoll(frames, opts.upright)
+      : { rollDeg: 0, measuredDeg: NaN, frames: 0 };
   return {
     view,
     yaw,

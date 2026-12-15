@@ -80,6 +80,10 @@ export const CALIBRATION_CONFIG = {
 
 export type BarPosition = "none" | "high" | "low";
 export type PullupMode = "strict" | "kipping";
+/** standard = on the toes; knee = on the knees; incline = hands on a bench / box. */
+export type PushupVariant = "standard" | "knee" | "incline";
+/** elbow90 = elbows to 90° (upper arm parallel to the floor); chest = chest (almost) to the floor. */
+export type PushupDepth = "elbow90" | "chest";
 
 /**
  * Squat thresholds. Each fault has a threshold and an uncertainty `band`:
@@ -239,12 +243,122 @@ export const PULLUP_CONFIG = {
   /** Hip angle (shoulder–hip–knee) below this = knees driven up (kipping). Side view, or any view with a 3D body model. */
   minHipAngle: 140,
   kipBand: 8,
-  /** L/R elbow angle difference that counts as uneven pulling. Front/back view. */
+  /**
+   * L/R elbow angle difference on the way up that counts as uneven pulling, after
+   * removing the steady difference the pose model reads at the dead hang (a far
+   * arm often reads 10–20° more bent all set long). Live (frame by frame, no
+   * whole clip): front/back view only, raw difference.
+   */
   asymmetryDeg: 20,
   asymmetryBand: 5,
+  /**
+   * Offline, any view: the bar's direction to the camera (scene/barView.ts) lets the
+   * arms be compared from an angle. Past this bar yaw (nearly end-on) the far arm is
+   * hidden behind the body: not judged.
+   */
+  maxAsymmetryYaw: 70,
+  /** The far arm is measured less well the more the bar turns away: band grows by this per degree of bar yaw (3D body model). */
+  farArmBandPerDeg: 0.15,
+  /** …and this many times more with MediaPipe (its depth is a guess). */
+  roughFarArmFactor: 2,
+  /** A dead-hang L/R difference beyond this: the model reads the arms too differently to compare them. */
+  maxHangOffset: 25,
+  /** Dead-hang frames for that difference: within this many degrees of the straightest hang of the clip. */
+  hangOffsetWindow: 10,
+  /**
+   * Elbow path in the bar's frame (out along the bar, forward across it), L/R difference
+   * on the way up beyond the dead hang's, in forearm lengths. Not calibrated on labelled clips: on four
+   * ordinary-looking NLF sets the per-rep value stayed ≤ 0.5 (mostly the sideways part), so only a clearly
+   * lopsided elbow flare counts.
+   */
+  elbowPathDiff: 0.65,
+  elbowPathBand: 0.1,
+  /** Both arms must be seen on at least this share of a rep's frames to compare them. */
+  minBothArmsShare: 0.5,
+  ...VIEW_YAW,
+};
+
+/**
+ * Push-up thresholds (docs/technical-plan.md §3.4, research note expert_criteria_pushup.md).
+ * Everything is measured in the body's own frame: the body line runs
+ * shoulder→ankle (shoulder→knee on the knees) and "down" is across it towards the
+ * hands, so camera roll and the camera's direction don't change the numbers.
+ * Lengths are relative to the torso (shoulder→hip) or the upper arm.
+ */
+export const PUSHUP_CONFIG = {
+  variant: "standard" as PushupVariant,
+  depth: "elbow90" as PushupDepth,
+
+  /** Elbow angle above this = arms straight (TOP). MediaPipe reads straight arms near 150°. */
+  topAngle: 150,
+  /** A rep starts when the elbow drops below this... */
+  descentStartAngle: 140,
+  /** ...and the shoulders have come down this share of their height above the hands (elbow alone made phantom reps). */
+  startDrop: 0.1,
+  /** Elbow angle change that counts as turning around at the bottom. */
+  reboundDeg: 10,
+  /** Elbow flexion (degrees) a rep must reach to be counted; less is a partial rep (a bob). */
+  partialMinFlexion: 50,
+  /** Hidden right at the bottom: the rep still counts (depth "uncertain") if the elbow was seen bent this much next to the gap. */
+  hiddenBottomMaxElbow: 140,
+
+  /** Depth "elbow90", sagittal (decisive): upper arm at or below parallel to the hand→toe line (degrees, + = below). */
+  depthUpperArmDeg: 0,
+  depthUpperArmBand: 6,
+  /** Depth "elbow90", other views / incline (fallback): elbow flexion at the bottom (degrees). */
+  depthElbowFlexion: 90,
+  depthElbowFlexionBand: 8,
+  /** Depth "chest", sagittal: shoulder above the hand level at the bottom, in upper-arm lengths. */
+  chestShoulderAboveHands: 0.4,
+  chestBand: 0.1,
+
+  /** Lockout at the top: elbow flexion left (degrees). */
+  lockoutElbowFlexion: 20,
+  lockoutBand: 5,
+  lockoutHoldMs: 600,
+
+  /** Hip below the body line (torso lengths), sustained over the rep. */
+  maxHipSag: 0.1,
+  hipSagBand: 0.03,
+  /** Hip above the body line (torso lengths). */
+  maxHipPike: 0.15,
+  hipPikeBand: 0.04,
+  /** Head dropped or craned from the trunk line (degrees). */
+  maxHeadAngle: 25,
+  headBand: 10,
+  /** Hip sinking further on the way up than at the bottom ("worm"), torso lengths. */
+  maxHipLag: 0.06,
+  hipLagBand: 0.03,
+  /** Bottom frames for that baseline: within this many degrees of the most bent elbow. */
+  hipLagBottomWindow: 5,
+  /** Hip / ankle / ear seen on less than this share of a rep's frames: that check is "uncertain". */
+  minVisibleFraction: 0.6,
+
+  /** L/R elbow difference during the rep, after removing the steady difference at the top. */
+  asymmetryDeg: 20,
+  asymmetryBand: 5,
+  /** 3D body model: arms are compared up to this body yaw; the band grows by this per degree of yaw. */
+  maxAsymmetryYaw: 70,
+  farArmBandPerDeg: 0.15,
+  /** A top L/R difference beyond this: the model reads the arms too differently to compare. */
+  maxTopOffset: 25,
+  /** Top frames for that difference: within this many degrees of the straightest top of the clip. */
+  topOffsetWindow: 10,
+  /** Both arms must be seen on at least this share of a rep's frames to compare them. */
+  minBothArmsShare: 0.5,
+
+  /** Variant check (prepare): knees above the floor (shin lengths) below this = on the knees... */
+  kneeDownMax: 0.2,
+  /** ...above this = on the toes. */
+  kneeUpMin: 0.3,
+  /** Hand line rising more than this (degrees) from the feet = hands on a bench... */
+  inclineMinDeg: 12,
+  /** ...less than this = hands on the floor. */
+  floorMaxDeg: 5,
   ...VIEW_YAW,
 };
 
 export type SquatConfig = typeof SQUAT_CONFIG;
+export type PushupConfig = typeof PUSHUP_CONFIG;
 export type PullupConfig = typeof PULLUP_CONFIG;
 export type CommonConfig = typeof COMMON_CONFIG;

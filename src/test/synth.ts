@@ -174,6 +174,115 @@ export function pullupFrame(p: PullupPose, t: number): PoseFrame {
   return frame;
 }
 
+// ---------------------------------------------------------------------------
+// Push-up
+// ---------------------------------------------------------------------------
+export interface PushupPose {
+  elbow: number; // inner elbow angle, both arms unless elbowR given (180 = straight)
+  elbowR?: number;
+  variant?: "standard" | "knee" | "incline";
+  /** Bend at the hip (degrees): + = hips sag below the shoulder→ankle line, − = pike. */
+  hipBend?: number;
+  /** Head angle from the trunk line (degrees): + = dropped towards the floor, − = craned up. */
+  head?: number;
+  view?: "side" | "front";
+  /** Body yaw to the camera (90 = side-on, 0 = head towards the camera); overrides `view`. */
+  yaw?: number;
+  wristVis?: number;
+  earVis?: number;
+  /** Visibility of the right arm (shoulder, elbow, wrist): hidden behind the body. */
+  rightArmVis?: number;
+}
+
+/**
+ * A push-up seen side-on (the head towards +x, y down, the floor at y = 0, left
+ * side at +z). Forearms vertical over the hands; the upper arm turns about the
+ * elbow, so at 90° it is parallel to the floor. The body is a straight
+ * shoulder→ankle line (shoulder→knee on the knees) broken at the hip by `hipBend`.
+ * Incline: the hands are on a 45 cm bench.
+ */
+export function pushupFrame(p: PushupPose, t: number): PoseFrame {
+  const F = 0.27, U = 0.3, T = 0.5;
+  const variant = p.variant ?? "standard";
+  const handY = -(0.04 + (variant === "incline" ? 0.45 : 0));
+  const pts: Partial<Record<number, V3>> = {};
+
+  // Arms: each its own shoulder (an uneven push-up rolls the shoulders).
+  const shoulders: V3[] = [];
+  for (const side of [1, -1]) {
+    const isLeft = side === 1;
+    const phi = (180 - (isLeft ? p.elbow : (p.elbowR ?? p.elbow))) * DEG;
+    const wrist: V3 = [0, handY, 0.18 * side];
+    const elbow = add(wrist, [0, -F, 0]);
+    const shoulder = add(elbow, [U * Math.sin(phi), -U * Math.cos(phi), 0]);
+    shoulders.push(shoulder);
+    pts[isLeft ? LM.LEFT_WRIST : LM.RIGHT_WRIST] = wrist;
+    pts[isLeft ? LM.LEFT_ELBOW : LM.RIGHT_ELBOW] = elbow;
+    pts[isLeft ? LM.LEFT_SHOULDER : LM.RIGHT_SHOULDER] = shoulder;
+    pts[isLeft ? LM.LEFT_INDEX : LM.RIGHT_INDEX] = add(wrist, [0.08, 0.02, -0.02 * side]);
+    pts[isLeft ? LM.LEFT_PINKY : LM.RIGHT_PINKY] = add(wrist, [0.06, 0.02, 0.02 * side]);
+  }
+  const S: [number, number] = [(shoulders[0][0] + shoulders[1][0]) / 2, (shoulders[0][1] + shoulders[1][1]) / 2];
+
+  // Body line: shoulder → anchor (ankle, or knee on the knees), broken at the hip.
+  const Lg = variant === "knee" ? 0.45 : 0.9;
+  const anchorY = variant === "knee" ? -0.05 : -0.08;
+  const beta = (p.hipBend ?? 0) * DEG;
+  const D = Math.sqrt(T * T + Lg * Lg + 2 * T * Lg * Math.cos(beta));
+  const sinA = Math.max(-1, Math.min(1, (anchorY - S[1]) / D));
+  const A: [number, number] = [S[0] - D * Math.sqrt(1 - sinA * sinA), anchorY];
+  const u: [number, number] = [(A[0] - S[0]) / D, (A[1] - S[1]) / D];
+  // Perpendicular to the body line pointing down (towards the floor, +y).
+  const down: [number, number] = u[0] < 0 ? [u[1], -u[0]] : [-u[1], u[0]];
+  const gamma = Math.acos(Math.max(-1, Math.min(1, (T * T + D * D - Lg * Lg) / (2 * T * D)))) * Math.sign(beta);
+  const H: [number, number] = [
+    S[0] + T * (Math.cos(gamma) * u[0] + Math.sin(gamma) * down[0]),
+    S[1] + T * (Math.cos(gamma) * u[1] + Math.sin(gamma) * down[1]),
+  ];
+  let knee: [number, number];
+  let ankle: [number, number];
+  if (variant === "knee") {
+    knee = A;
+    ankle = [A[0] - 0.42, -0.07]; // shin lying back along the floor
+  } else {
+    ankle = A;
+    knee = [(H[0] + A[0]) / 2, (H[1] + A[1]) / 2];
+  }
+  const toe: [number, number] = variant === "knee" ? [ankle[0] - 0.12, -0.03] : [ankle[0] + 0.05, -0.02];
+  const heel: [number, number] = variant === "knee" ? [ankle[0] + 0.02, -0.1] : [ankle[0] - 0.05, ankle[1] - 0.04];
+  for (const side of [1, -1]) {
+    const isLeft = side === 1;
+    const z = 0.1 * side;
+    pts[isLeft ? LM.LEFT_HIP : LM.RIGHT_HIP] = [H[0], H[1], z];
+    pts[isLeft ? LM.LEFT_KNEE : LM.RIGHT_KNEE] = [knee[0], knee[1], z];
+    pts[isLeft ? LM.LEFT_ANKLE : LM.RIGHT_ANKLE] = [ankle[0], ankle[1], z];
+    pts[isLeft ? LM.LEFT_HEEL : LM.RIGHT_HEEL] = [heel[0], heel[1], z];
+    pts[isLeft ? LM.LEFT_FOOT_INDEX : LM.RIGHT_FOOT_INDEX] = [toe[0], toe[1], z];
+  }
+
+  // Head: ears 22 cm beyond the shoulders along the trunk, turned by `head` towards the floor.
+  const tl = Math.hypot(S[0] - H[0], S[1] - H[1]);
+  const tr: [number, number] = [(S[0] - H[0]) / tl, (S[1] - H[1]) / tl];
+  const td: [number, number] = tr[0] > 0 ? [-tr[1], tr[0]] : [tr[1], -tr[0]];
+  const h = (p.head ?? 0) * DEG;
+  const dir: [number, number] = [Math.cos(h) * tr[0] + Math.sin(h) * td[0], Math.cos(h) * tr[1] + Math.sin(h) * td[1]];
+  const ear: [number, number] = [S[0] + 0.22 * dir[0], S[1] + 0.22 * dir[1]];
+  // Face towards the floor: the nose sits 8 cm "below" the ears and a bit ahead.
+  const nose: [number, number] = [ear[0] + 0.03 * dir[0] + 0.08 * (Math.cos(h) * td[0] - Math.sin(h) * tr[0]), ear[1] + 0.03 * dir[1] + 0.08 * (Math.cos(h) * td[1] - Math.sin(h) * tr[1])];
+  pts[LM.LEFT_EAR] = [ear[0], ear[1], 0.075];
+  pts[LM.RIGHT_EAR] = [ear[0], ear[1], -0.075];
+  pts[LM.NOSE] = [nose[0], nose[1], 0];
+
+  const yaw = p.yaw ?? (p.view === "front" ? 0 : 90);
+  if (yaw !== 90) turn(pts, yaw - 90);
+
+  const vis: Partial<Record<number, number>> = {};
+  if (p.wristVis !== undefined) vis[LM.LEFT_WRIST] = vis[LM.RIGHT_WRIST] = p.wristVis;
+  if (p.earVis !== undefined) vis[LM.LEFT_EAR] = vis[LM.RIGHT_EAR] = p.earVis;
+  if (p.rightArmVis !== undefined) for (const i of [LM.RIGHT_SHOULDER, LM.RIGHT_ELBOW, LM.RIGHT_WRIST]) vis[i] = p.rightArmVis;
+  return buildFrame(pts, t, { cx: 0.72, cy: 0.75, scale: 0.4 }, vis);
+}
+
 /** Linear ramp of values from a to b (inclusive) with roughly `step` spacing. */
 export function ramp(a: number, b: number, step = 5): number[] {
   const n = Math.max(1, Math.round(Math.abs(b - a) / step));
